@@ -4,6 +4,7 @@ import type { SlackChannel, SlackMessage, SlackUser } from "../entities.js";
 import { dispatchSlackEvent, resolveSlackEventTeamId } from "../events.js";
 import { isSlackConnectChannel } from "../connect.js";
 import { getSlackStore } from "../store.js";
+import { reconcileExpiredStreams } from "../streams.js";
 import { slackRequestToken } from "../tokens.js";
 import {
   canReadSlackConversation,
@@ -548,6 +549,8 @@ export function conversationsRoutes(ctx: RouteContext): void {
     const range = parseSlackTimeRange(body);
     if (!range.ok) return slackError(c, range.error);
 
+    await reconcileExpiredStreams(store, webhooks);
+
     // Get top-level messages (no thread_ts or thread_ts === ts)
     const allMessages = ss()
       .messages.findBy("channel_id", channel)
@@ -595,6 +598,8 @@ export function conversationsRoutes(ctx: RouteContext): void {
 
     const range = parseSlackTimeRange(body);
     if (!range.ok) return slackError(c, range.error);
+
+    await reconcileExpiredStreams(store, webhooks);
 
     const allMessages = ss()
       .messages.findBy("channel_id", channel)

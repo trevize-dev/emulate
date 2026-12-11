@@ -51,6 +51,7 @@ import {
   slackOk,
 } from "../helpers.js";
 import { getSlackStore } from "../store.js";
+import { reconcileExpiredStreams, stopStreamsForSession } from "../streams.js";
 import { isSlackBotToken, slackRequestToken } from "../tokens.js";
 
 const VIEW_CONTENT_MAX_BYTES = 1_000_000;
@@ -1324,7 +1325,12 @@ export function agentsRoutes(ctx: RouteContext): void {
     reconcileAgentSessionTimeouts(store, existing);
 
     const eventTs = generateTs();
-    const streamingMessageTs: string[] = [];
+    const streamingMessageTs = await stopStreamsForSession(
+      store,
+      webhooks,
+      ch.channel_id,
+      codeChannel ? undefined : threadTs,
+    );
     const eventPayload: Record<string, unknown> = {
       type: "agent_session_stopped",
       channel: ch.channel_id,
@@ -1358,6 +1364,7 @@ export function agentsRoutes(ctx: RouteContext): void {
     const deltaMs = Math.round(seconds * 1000 + ms);
     const offsetMs = advanceSlackClockMs(store, deltaMs);
     reconcileAllAgentSessionTimeouts(store);
+    await reconcileExpiredStreams(store, webhooks);
 
     return slackOk(c, {
       now_ms: slackNowMs(store),

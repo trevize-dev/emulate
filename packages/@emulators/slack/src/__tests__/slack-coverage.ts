@@ -715,12 +715,30 @@ export const slackCoverageMatrix: SlackCoverageEntry[] = [
   },
   {
     family: "chat",
-    method: "chat.streaming",
-    route: "N/A",
-    status: "not_started",
-    testedBy: [],
+    method: "chat.startStream",
+    route: ["GET /api/chat.startStream", "POST /api/chat.startStream"],
+    status: "supported",
+    testedBy: ["chat-streaming.test.ts"],
     notes:
-      "Future work for chat.startStream, chat.appendStream, chat.stopStream, and related AI-app streaming methods.",
+      "Starts a streaming message in a thread or top-level in a code channel, enforces recipient_user_id/recipient_team_id for channel threads, supports markdown_text or chunks and timeline/plan task display modes, and sets session status to processing.",
+  },
+  {
+    family: "chat",
+    method: "chat.appendStream",
+    route: ["GET /api/chat.appendStream", "POST /api/chat.appendStream"],
+    status: "supported",
+    testedBy: ["chat-streaming.test.ts"],
+    notes:
+      "Appends markdown_text or chunks (markdown_text, task_update, plan_update, blocks) to an active stream, enforces 12,000-character markdown cap, 50-task/50-block/50-source limits, ownership, mode matching, 10-minute lifetime, and stopped_by_user.",
+  },
+  {
+    family: "chat",
+    method: "chat.stopStream",
+    route: ["GET /api/chat.stopStream", "POST /api/chat.stopStream"],
+    status: "supported",
+    testedBy: ["chat-streaming.test.ts"],
+    notes:
+      "Finalizes a streaming message with optional final chunks/markdown_text, trailing blocks, metadata, and session_status so conversations.history and conversations.replies read it back as a normal message.",
   },
   {
     family: "files",
