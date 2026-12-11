@@ -108,16 +108,44 @@ export const slackCoverageMatrix: SlackCoverageEntry[] = [
   },
   {
     family: "agents",
+    method: "agents.conversations.setCommands",
+    route: ["GET /api/agents.conversations.setCommands", "POST /api/agents.conversations.setCommands"],
+    status: "supported",
+    testedBy: ["code-channel-commands.test.ts"],
+    notes:
+      "Registers per-agent slash commands on a code channel (max 10 across all agents, rejects built-in collisions, duplicates, and missing slash_command_url).",
+  },
+  {
+    family: "agents",
+    method: "agents.conversations.getCanvas",
+    route: ["GET /api/agents.conversations.getCanvas", "POST /api/agents.conversations.getCanvas"],
+    status: "supported",
+    testedBy: ["code-channel-canvas.test.ts"],
+    notes:
+      "Returns markdown canvas content and comment threads (filtered by include_resolved, capped at 100 threads and 100 replies per thread).",
+  },
+  {
+    family: "agents",
+    method: "agents.conversations.setCanvasContent",
+    route: ["GET /api/agents.conversations.setCanvasContent", "POST /api/agents.conversations.setCanvasContent"],
+    status: "supported",
+    testedBy: ["code-channel-canvas.test.ts"],
+    notes:
+      "Replaces canvas markdown content while preserving anchored comments, returning sections_changed_count (0 on identical content) and enforcing the 1 MB limit.",
+  },
+  {
+    family: "agents",
     method: "agents.simulation",
     route: [
       "POST /_slack/simulate/advance-time",
       "POST /_slack/simulate/message",
       "POST /_slack/simulate/session-stop",
+      "POST /_slack/simulate/slash-command",
     ],
     status: "supported",
-    testedBy: ["code-channels.test.ts", "agent-sessions.test.ts"],
+    testedBy: ["code-channels.test.ts", "agent-sessions.test.ts", "code-channel-commands.test.ts"],
     notes:
-      "Simulation helpers to post a message as a user, press the native Stop button (emitting agent_session_stopped), and advance the emulator clock.",
+      "Simulation helpers to post a message as a user, press the native Stop button (emitting agent_session_stopped), invoke a code channel slash command (signed form POST), and advance the emulator clock.",
   },
   {
     family: "apps",
@@ -637,6 +665,56 @@ export const slackCoverageMatrix: SlackCoverageEntry[] = [
     status: "partial",
     testedBy: ["slack.test.ts"],
     notes: "Stores a temporary code and redirects back to the configured OAuth redirect URI.",
+  },
+  {
+    family: "openid",
+    method: "openid.connect.configuration",
+    route: "GET /.well-known/openid-configuration",
+    status: "supported",
+    testedBy: ["openid-connect.test.ts"],
+    notes: "OpenID Connect discovery document for Sign in with Slack.",
+  },
+  {
+    family: "openid",
+    method: "openid.connect.keys",
+    route: "GET /openid/connect/keys",
+    status: "supported",
+    testedBy: ["openid-connect.test.ts"],
+    notes: "JSON Web Key Set (JWKS) publishing the RS256 public key for id_token verification.",
+  },
+  {
+    family: "openid",
+    method: "openid.connect.authorize",
+    route: "GET /openid/connect/authorize",
+    status: "supported",
+    testedBy: ["openid-connect.test.ts"],
+    notes: "Renders Sign in with Slack user picker for openid, email, and profile scopes.",
+  },
+  {
+    family: "openid",
+    method: "openid.connect.authorize.callback",
+    route: "POST /openid/connect/authorize/callback",
+    status: "supported",
+    testedBy: ["openid-connect.test.ts"],
+    notes: "Issues a temporary OpenID Connect authorization code with optional nonce and PKCE challenge.",
+  },
+  {
+    family: "openid",
+    method: "openid.connect.token",
+    route: ["GET /api/openid.connect.token", "POST /api/openid.connect.token"],
+    status: "supported",
+    testedBy: ["openid-connect.test.ts"],
+    notes:
+      "Exchanges OpenID authorization codes or refresh tokens for user access tokens and RS256-signed JWT id_tokens with Slack claims.",
+  },
+  {
+    family: "openid",
+    method: "openid.connect.userInfo",
+    route: ["GET /api/openid.connect.userInfo", "POST /api/openid.connect.userInfo"],
+    status: "supported",
+    testedBy: ["openid-connect.test.ts"],
+    notes:
+      "Returns OpenID Connect user identity claims (sub, email, profile, and Slack team/user fields) for user tokens.",
   },
   {
     family: "webhooks",

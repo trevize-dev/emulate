@@ -27,6 +27,20 @@ Scope checks are relaxed by default for local development. Set `slack.strict_sco
 - `POST /api/chat.deleteScheduledMessage` - delete pending scheduled message
 - `POST /api/chat.scheduledMessages.list` - list pending scheduled messages
 - `POST /api/chat.meMessage` - /me message
+- `POST /api/chat.startStream` - start a streaming message in a thread or top-level in a code channel
+- `POST /api/chat.appendStream` - append `markdown_text` or `chunks` (`markdown_text`, `task_update`, `plan_update`, `blocks`)
+- `POST /api/chat.stopStream` - finalize a streaming message with optional trailing blocks, metadata, and `session_status`
+
+## Slack Code & Agent Sessions
+
+- `POST /api/agents.conversations.create` - create a code channel with `session_id` idempotency and `origin_link` inheritance
+- `POST /api/agents.conversations.setProperties` - update `code_channel.context_bar_items` (max 5), `code_channel.pr_status`, `code_channel.summary_message`, and `agent_resource`
+- `POST /api/agents.conversations.setView` / `listViews` / `removeView` - manage `html`, `diff`, `block_kit`, `canvas`, `list`, and `pull_request` view tabs
+- `POST /api/agents.conversations.setCommands` - register per-agent slash commands on a code channel (max 10 across all agents)
+- `POST /api/agents.conversations.getCanvas` / `setCanvasContent` - read canvas markdown with comment threads and update content while preserving comments
+- `POST /api/agents.conversations.archive` - archive a code channel and optionally share `summary_message_ts` as a thread reply on the origin message
+- `POST /api/agents.sessions.setStatus` / `agents.sessions.rename` - update session status (with 1-hour `processing` timeout) and rename sessions or code channels
+- `POST /_slack/simulate/message`, `POST /_slack/simulate/session-stop`, `POST /_slack/simulate/slash-command`, `POST /_slack/simulate/advance-time` - simulation helpers for posting as a user, pressing Stop (`agent_session_stopped`), invoking code channel slash commands, and advancing the emulator clock
 
 `chat.postMessage`, `chat.postEphemeral`, `chat.update`, and `chat.scheduleMessage` accept `markdown_text` in place of `text`. The emulator stores the Markdown source as the message `text` and adds no blocks, since Slack doesn't document how it reads such a message back. Sending `markdown_text` with a non-empty `text` or with `blocks` returns `markdown_text_conflict`, and an empty `markdown_text` counts as no text. Slack's 12,000-character limit for `markdown_text` is not enforced.
 
@@ -173,11 +187,14 @@ Set `slack.response_url_base` to match a receiver that expects Slack's public ho
 
 A modal receiver must acknowledge within three seconds. An empty HTTP 200 closes the submitted view, while `response_action: "clear"` closes its stack. `errors` retains the view and returns block errors; `update` replaces its contents; `push` adds a new view subject to the three-view limit. Delivery failures and invalid acknowledgements leave the modal open. Shortcuts, slash commands, non-button actions, `view_closed`, and `block_suggestion` are not simulated.
 
-## OAuth
+## OAuth & Sign in with Slack
 
 - `GET /oauth/v2/authorize` - authorization endpoint (shows user picker)
 - `POST /oauth/v2/authorize/callback` - local user picker callback that creates the auth code
 - `POST /api/oauth.v2.access` - token exchange
+- `GET /.well-known/openid-configuration` / `GET /openid/connect/keys` - OpenID Connect discovery and RS256 JWKS
+- `GET /openid/connect/authorize` / `POST /openid/connect/authorize/callback` - Sign in with Slack authorization flow (`openid`, `email`, `profile`)
+- `POST /api/openid.connect.token` / `POST /api/openid.connect.userInfo` - exchange OpenID codes for user tokens and RS256 `id_token` JWTs, and read identity claims
 - `POST /api/apps.uninstall` - uninstall an app and revoke its workspace tokens
 
 `POST /api/apps.uninstall` accepts `client_id`, `client_secret`, and an installation's user token in the Authorization header or POST `token` field. It removes that app's installation in the token's workspace and revokes all associated OAuth bot and user tokens, including earlier grants. Revoked credentials return `token_revoked` on Web API calls even with permissive authentication. Other apps and workspaces keep their credentials. Granular bot tokens cannot uninstall an app and return `no_permission`; configured development tokens without an app binding may uninstall a local installation. No method scope is required.
@@ -297,4 +314,4 @@ Retries are explicit, with no automatic scheduling or three-attempt limit. Only 
 
 ## Current Limits
 
-Slack Connect invitation and approval flows, per-workspace channel settings, other Enterprise Grid admin APIs, Audit Logs API, SCIM, Legal Holds, Socket Mode, slash commands, shortcuts, and interaction types other than button actions and modal submissions, reminders, stars, calls, canvases, lists, functions, workflows, chat streaming, legacy `files.upload`, exact rate limiting, and paid-plan behavior are not implemented.
+Slack Connect invitation and approval flows, per-workspace channel settings, other Enterprise Grid admin APIs, Audit Logs API, SCIM, Legal Holds, Socket Mode, manifest slash commands outside code channels, shortcuts, and interaction types other than button actions, modal submissions, and code channel slash commands, reminders, stars, calls, standalone `canvases.*` / `lists.*` CRUD APIs, functions, workflows, legacy `files.upload`, exact rate limiting, and paid-plan behavior are not implemented.

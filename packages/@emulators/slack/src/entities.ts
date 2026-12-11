@@ -79,6 +79,15 @@ export interface SlackAgentResource {
   provider?: string;
 }
 
+export interface SlackCodeChannelCommand {
+  name: string;
+  description: string;
+  argument_hint?: string;
+  should_escape?: boolean;
+  app_id?: string;
+  bot_user_id: string;
+}
+
 export interface SlackCodeChannelMeta {
   record_id: string;
   session_id?: string;
@@ -90,6 +99,7 @@ export interface SlackCodeChannelMeta {
   summary_message?: { message_ts: string; thread_ts?: string };
   pr_status?: SlackPrStatus;
   agent_resource?: SlackAgentResource;
+  commands_by_agent?: Record<string, SlackCodeChannelCommand[]>;
 }
 
 export interface SlackChannel extends Entity {
