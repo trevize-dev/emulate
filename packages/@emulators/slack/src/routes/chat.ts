@@ -1,7 +1,21 @@
 import type { Context, RouteContext } from "@emulators/core";
-import type { SlackChannel, SlackMessage, SlackUser } from "../entities.js";
+import {
+  agentSessionKey,
+  isCodeChannel,
+  upsertAgentSessionForStatus,
+  VALID_AGENT_SESSION_STATUSES,
+} from "../agent-sessions.js";
+import { slackNowMs } from "../clock.js";
+import type { SlackAgentSessionStatus, SlackChannel, SlackJsonObject, SlackMessage, SlackUser } from "../entities.js";
 import { dispatchSlackEvent, resolveSlackEventTeamId } from "../events.js";
 import { getSlackStore } from "../store.js";
+import {
+  applyStreamPayload,
+  finalizeStreamMessage,
+  reconcileExpiredStreams,
+  STREAM_MAX_STOP_BLOCKS,
+} from "../streams.js";
+import { isSlackBotToken, slackRequestToken } from "../tokens.js";
 import {
   findSlackThreadParent,
   formatSlackMessage,
@@ -619,6 +633,376 @@ export function chatRoutes(ctx: RouteContext): void {
 
     return slackOk(c, { channel: ch.channel_id, ts, ...slackMessageTextResponseMetadata(normalizedText) });
   });
+
+  // chat.startStream
+  app.post("/api/chat.startStream", async (c) => {
+    const authUser = c.get("authUser");
+    if (!authUser) return slackError(c, "not_authed");
+    const token = await slackRequestToken(c);
+    if (!isSlackBotToken(store, token)) return slackError(c, "not_allowed_token_type");
+    const scopeError = requireSlackScopes(c, store, ["chat:write"]);
+    if (scopeError) return scopeError;
+
+    const body = await parseSlackBody(c);
+    const channel = typeof body.channel === "string" ? body.channel : "";
+    if (!channel) return slackError(c, "channel_not_found");
+
+    const ch = findChannel(channel);
+    if (!ch) return slackError(c, "channel_not_found");
+    if (ch.is_archived) return slackError(c, "is_archived");
+    if (!canAccessConversation(ch, authUser)) return slackError(c, "not_in_channel");
+
+    const codeChannel = isCodeChannel(ch);
+    const rawThreadTs = typeof body.thread_ts === "string" ? body.thread_ts.trim() : "";
+    const threadTs = rawThreadTs && rawThreadTs !== "0" ? rawThreadTs : undefined;
+    if (!threadTs && !codeChannel) {
+      return slackError(c, "invalid_thread_ts");
+    }
+
+    const recipientUserId =
+      typeof body.recipient_user_id === "string" && body.recipient_user_id.trim()
+        ? body.recipient_user_id.trim()
+        : undefined;
+    const recipientTeamId =
+      typeof body.recipient_team_id === "string" && body.recipient_team_id.trim()
+        ? body.recipient_team_id.trim()
+        : undefined;
+
+    if (!ch.is_im && !codeChannel) {
+      if (!recipientUserId) return slackError(c, "missing_recipient_user_id");
+      if (!recipientTeamId) return slackError(c, "missing_recipient_team_id");
+    }
+
+    const rawTaskDisplayMode = body.task_display_mode === undefined ? "timeline" : body.task_display_mode;
+    if (rawTaskDisplayMode !== "timeline" && rawTaskDisplayMode !== "plan") {
+      return slackError(c, "invalid_arguments");
+    }
+
+    const hasMarkdownText = body.markdown_text !== undefined;
+    const hasChunks = body.chunks !== undefined;
+    if (hasMarkdownText && hasChunks) {
+      return slackError(c, "cannot_provide_both_markdown_text_and_chunks");
+    }
+    if (hasMarkdownText && typeof body.markdown_text !== "string") {
+      return slackError(c, "invalid_arguments");
+    }
+    const parsedChunks = hasChunks ? parseStreamArray(body.chunks) : undefined;
+    if (hasChunks && !parsedChunks) {
+      return slackError(c, "invalid_chunks");
+    }
+
+    const applied = applyStreamPayload(
+      { markdown_text: "", tasks: [], chunk_blocks: [] },
+      {
+        markdown_text: hasMarkdownText ? (body.markdown_text as string) : undefined,
+        chunks: parsedChunks,
+      },
+    );
+    if (applied.error) return slackError(c, applied.error);
+
+    const authUserId = getAuthUserId(authUser);
+    const appId = messageAppId(c);
+    const botId = messageBotId(c, authUserId);
+    const ts = generateTs();
+
+    const sessionThreadTs = codeChannel ? undefined : threadTs;
+    const sessionKey = agentSessionKey(ch.channel_id, sessionThreadTs);
+    const existedSession = Boolean(ss().agentSessions.findOneBy("session_key", sessionKey));
+    const rootMsg = sessionThreadTs ? findSlackThreadParent(store, ch.channel_id, sessionThreadTs, ts) : undefined;
+
+    upsertAgentSessionForStatus(store, {
+      channel: ch,
+      threadTs: sessionThreadTs,
+      agentUserId: authUserId,
+      status: "processing",
+      initiatorUserId: rootMsg?.user ?? recipientUserId,
+      appId,
+    });
+
+    ss().streams.insert({
+      ts,
+      channel_id: ch.channel_id,
+      ...(threadTs ? { thread_ts: threadTs } : {}),
+      team_id: ch.team_id,
+      user: authUserId,
+      ...(appId ? { app_id: appId } : {}),
+      ...(botId ? { bot_id: botId } : {}),
+      ...(recipientUserId ? { recipient_user_id: recipientUserId } : {}),
+      ...(recipientTeamId ? { recipient_team_id: recipientTeamId } : {}),
+      task_display_mode: rawTaskDisplayMode,
+      ...(hasMarkdownText ? { mode: "markdown_text" as const } : hasChunks ? { mode: "chunks" as const } : {}),
+      state: "streaming",
+      started_at_ms: slackNowMs(store),
+      markdown_text: applied.markdown_text,
+      ...(applied.plan_title !== undefined ? { plan_title: applied.plan_title } : {}),
+      tasks: applied.tasks,
+      chunk_blocks: applied.chunk_blocks,
+      ...(typeof body.icon_emoji === "string" && body.icon_emoji ? { icon_emoji: body.icon_emoji } : {}),
+      ...(typeof body.icon_url === "string" && body.icon_url ? { icon_url: body.icon_url } : {}),
+      ...(typeof body.username === "string" && body.username ? { username: body.username } : {}),
+      created_session: !existedSession,
+    });
+
+    return slackOk(c, {
+      channel: ch.channel_id,
+      ts,
+      ...(applied.warnings.length > 0
+        ? { warning: applied.warnings.join(","), response_metadata: { warnings: applied.warnings } }
+        : {}),
+    });
+  });
+
+  // chat.appendStream
+  app.post("/api/chat.appendStream", async (c) => {
+    const authUser = c.get("authUser");
+    if (!authUser) return slackError(c, "not_authed");
+    const token = await slackRequestToken(c);
+    if (!isSlackBotToken(store, token)) return slackError(c, "not_allowed_token_type");
+    const scopeError = requireSlackScopes(c, store, ["chat:write"]);
+    if (scopeError) return scopeError;
+
+    await reconcileExpiredStreams(store, webhooks);
+
+    const body = await parseSlackBody(c);
+    const channel = typeof body.channel === "string" ? body.channel : "";
+    const ts = typeof body.ts === "string" ? body.ts : "";
+    if (!channel) return slackError(c, "channel_not_found");
+    if (!ts) return slackError(c, "message_not_found");
+
+    const ch = findChannel(channel);
+    if (!ch) return slackError(c, "channel_not_found");
+    if (ch.is_archived) return slackError(c, "is_archived");
+    if (!canAccessConversation(ch, authUser)) return slackError(c, "not_in_channel");
+
+    const stream = ss()
+      .streams.findBy("channel_id", ch.channel_id)
+      .find((s) => s.ts === ts);
+    if (!stream) {
+      const normalMsg = ss()
+        .messages.findBy("channel_id", ch.channel_id)
+        .find((m) => m.ts === ts);
+      return slackError(c, normalMsg ? "message_not_in_streaming_state" : "message_not_found");
+    }
+
+    const authUserId = getAuthUserId(authUser);
+    const callerAppId = messageAppId(c);
+    const ownsStream = stream.app_id ? callerAppId === stream.app_id : stream.user === authUserId;
+    if (!ownsStream) return slackError(c, "message_not_owned_by_app");
+
+    if (stream.state === "stopped_by_user") return slackError(c, "stopped_by_user");
+    if (stream.state !== "streaming") return slackError(c, "message_not_in_streaming_state");
+
+    const hasMarkdownText = body.markdown_text !== undefined;
+    const hasChunks = body.chunks !== undefined;
+    if (hasMarkdownText && hasChunks) {
+      return slackError(c, "cannot_provide_both_markdown_text_and_chunks");
+    }
+    if (!hasMarkdownText && !hasChunks) {
+      return slackError(c, "markdown_text_or_chunks_required");
+    }
+    if (hasMarkdownText && typeof body.markdown_text !== "string") {
+      return slackError(c, "invalid_arguments");
+    }
+    const parsedChunks = hasChunks ? parseStreamArray(body.chunks) : undefined;
+    if (hasChunks && !parsedChunks) {
+      return slackError(c, "invalid_chunks");
+    }
+
+    const incomingMode = hasMarkdownText ? "markdown_text" : "chunks";
+    if (stream.mode && stream.mode !== incomingMode) {
+      return slackError(c, "streaming_mode_mismatch");
+    }
+
+    const applied = applyStreamPayload(
+      {
+        markdown_text: stream.markdown_text,
+        plan_title: stream.plan_title,
+        tasks: stream.tasks,
+        chunk_blocks: stream.chunk_blocks,
+      },
+      {
+        markdown_text: hasMarkdownText ? (body.markdown_text as string) : undefined,
+        chunks: parsedChunks,
+      },
+    );
+    if (applied.error) return slackError(c, applied.error);
+
+    ss().streams.update(stream.id, {
+      mode: stream.mode ?? incomingMode,
+      markdown_text: applied.markdown_text,
+      plan_title: applied.plan_title,
+      tasks: applied.tasks,
+      chunk_blocks: applied.chunk_blocks,
+    });
+
+    return slackOk(c, {
+      channel: ch.channel_id,
+      ts: stream.ts,
+      ...(applied.warnings.length > 0
+        ? { warning: applied.warnings.join(","), response_metadata: { warnings: applied.warnings } }
+        : {}),
+    });
+  });
+
+  // chat.stopStream
+  app.post("/api/chat.stopStream", async (c) => {
+    const authUser = c.get("authUser");
+    if (!authUser) return slackError(c, "not_authed");
+    const token = await slackRequestToken(c);
+    if (!isSlackBotToken(store, token)) return slackError(c, "not_allowed_token_type");
+    const scopeError = requireSlackScopes(c, store, ["chat:write"]);
+    if (scopeError) return scopeError;
+
+    await reconcileExpiredStreams(store, webhooks);
+
+    const body = await parseSlackBody(c);
+    const channel = typeof body.channel === "string" ? body.channel : "";
+    const ts = typeof body.ts === "string" ? body.ts : "";
+    if (!channel) return slackError(c, "channel_not_found");
+    if (!ts) return slackError(c, "message_not_found");
+
+    const ch = findChannel(channel);
+    if (!ch) return slackError(c, "channel_not_found");
+    if (ch.is_archived) return slackError(c, "is_archived");
+    if (!canAccessConversation(ch, authUser)) return slackError(c, "not_in_channel");
+
+    const stream = ss()
+      .streams.findBy("channel_id", ch.channel_id)
+      .find((s) => s.ts === ts);
+    if (!stream) {
+      const normalMsg = ss()
+        .messages.findBy("channel_id", ch.channel_id)
+        .find((m) => m.ts === ts);
+      return slackError(c, normalMsg ? "message_not_in_streaming_state" : "message_not_found");
+    }
+
+    const authUserId = getAuthUserId(authUser);
+    const callerAppId = messageAppId(c);
+    const ownsStream = stream.app_id ? callerAppId === stream.app_id : stream.user === authUserId;
+    if (!ownsStream) return slackError(c, "message_not_owned_by_app");
+
+    if (stream.state !== "streaming") return slackError(c, "message_not_in_streaming_state");
+
+    const hasMarkdownText = body.markdown_text !== undefined;
+    const hasChunks = body.chunks !== undefined;
+    if (hasMarkdownText && hasChunks) {
+      return slackError(c, "cannot_provide_both_markdown_text_and_chunks");
+    }
+    if (hasMarkdownText && typeof body.markdown_text !== "string") {
+      return slackError(c, "invalid_arguments");
+    }
+    const parsedChunks = hasChunks ? parseStreamArray(body.chunks) : undefined;
+    if (hasChunks && !parsedChunks) {
+      return slackError(c, "invalid_chunks");
+    }
+    if (hasMarkdownText && stream.mode && stream.mode !== "markdown_text") {
+      return slackError(c, "streaming_mode_mismatch");
+    }
+    if (hasChunks && stream.mode && stream.mode !== "chunks") {
+      return slackError(c, "streaming_mode_mismatch");
+    }
+
+    let stopBlocks: SlackJsonObject[] | undefined;
+    if (body.blocks !== undefined) {
+      const parsedBlocks = parseStreamArray(body.blocks);
+      if (!parsedBlocks || parsedBlocks.some((b) => !isStreamObject(b))) {
+        return slackError(c, "invalid_blocks");
+      }
+      if (parsedBlocks.length > STREAM_MAX_STOP_BLOCKS) {
+        return slackError(c, "msg_blocks_too_many");
+      }
+      stopBlocks = parsedBlocks as SlackJsonObject[];
+    }
+
+    let metadata: SlackJsonObject | undefined;
+    if (body.metadata !== undefined) {
+      const parsedMeta = parseStreamObject(body.metadata);
+      if (!parsedMeta) return slackError(c, "invalid_metadata_format");
+      metadata = parsedMeta;
+    }
+
+    const rawSessionStatus = body.session_status === undefined ? "active" : body.session_status;
+    if (
+      typeof rawSessionStatus !== "string" ||
+      !VALID_AGENT_SESSION_STATUSES.has(rawSessionStatus as SlackAgentSessionStatus)
+    ) {
+      return slackError(c, "invalid_arguments");
+    }
+
+    const applied = applyStreamPayload(
+      {
+        markdown_text: stream.markdown_text,
+        plan_title: stream.plan_title,
+        tasks: stream.tasks,
+        chunk_blocks: stream.chunk_blocks,
+      },
+      {
+        markdown_text: hasMarkdownText ? (body.markdown_text as string) : undefined,
+        chunks: parsedChunks,
+      },
+    );
+    if (applied.error) return slackError(c, applied.error);
+
+    const updated = ss().streams.update(stream.id, {
+      mode: stream.mode ?? (hasMarkdownText ? "markdown_text" : hasChunks ? "chunks" : undefined),
+      state: "stopped",
+      markdown_text: applied.markdown_text,
+      plan_title: applied.plan_title,
+      tasks: applied.tasks,
+      chunk_blocks: applied.chunk_blocks,
+      ...(stopBlocks ? { stop_blocks: stopBlocks } : {}),
+      ...(metadata ? { metadata } : {}),
+    })!;
+
+    const finalized = await finalizeStreamMessage(store, webhooks, updated);
+
+    upsertAgentSessionForStatus(store, {
+      channel: ch,
+      threadTs: isCodeChannel(ch) ? undefined : stream.thread_ts,
+      agentUserId: authUserId,
+      status: rawSessionStatus as SlackAgentSessionStatus,
+      appId: callerAppId,
+    });
+
+    return slackOk(c, {
+      channel: ch.channel_id,
+      ts: stream.ts,
+      message: formatSlackMessage(finalized),
+      ...(applied.warnings.length > 0
+        ? { warning: applied.warnings.join(","), response_metadata: { warnings: applied.warnings } }
+        : {}),
+    });
+  });
+}
+
+function isStreamObject(value: unknown): value is SlackJsonObject {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function parseStreamObject(value: unknown): SlackJsonObject | undefined {
+  if (isStreamObject(value)) return value;
+  if (typeof value === "string") {
+    try {
+      const parsed = JSON.parse(value) as unknown;
+      return isStreamObject(parsed) ? parsed : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+function parseStreamArray(value: unknown): unknown[] | undefined {
+  if (Array.isArray(value)) return value;
+  if (typeof value === "string") {
+    try {
+      const parsed = JSON.parse(value) as unknown;
+      return Array.isArray(parsed) ? parsed : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
 }
 
 function formatDirectMessageChannel(ch: SlackChannel, viewer: string, user: string) {

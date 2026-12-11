@@ -24,6 +24,7 @@ import type {
   SlackCodeChannelView,
   SlackCanvas,
   SlackList,
+  SlackChatStream,
 } from "./entities.js";
 
 export interface SlackStore {
@@ -51,6 +52,7 @@ export interface SlackStore {
   codeChannelViews: Collection<SlackCodeChannelView>;
   canvases: Collection<SlackCanvas>;
   lists: Collection<SlackList>;
+  streams: Collection<SlackChatStream>;
 }
 
 export function getSlackStore(store: Store): SlackStore {
@@ -91,5 +93,6 @@ export function getSlackStore(store: Store): SlackStore {
     codeChannelViews: store.collection<SlackCodeChannelView>("slack.code_channel_views", ["view_id", "channel_id"]),
     canvases: store.collection<SlackCanvas>("slack.canvases", ["canvas_id"]),
     lists: store.collection<SlackList>("slack.lists", ["list_id"]),
+    streams: store.collection<SlackChatStream>("slack.streams", ["ts", "channel_id"]),
   };
 }

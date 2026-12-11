@@ -529,3 +529,44 @@ export interface SlackCodeChannelsConfig {
   pull_request_views_enabled?: boolean;
   agent_tasks_disabled?: boolean;
 }
+
+export type SlackStreamTaskStatus = "pending" | "in_progress" | "complete" | "error";
+
+export type SlackStreamState = "streaming" | "stopped" | "stopped_by_user" | "timed_out";
+
+export interface SlackStreamTask {
+  id: string;
+  title: string;
+  status: SlackStreamTaskStatus;
+  hide_title?: boolean;
+  icon?: SlackJsonObject;
+  details?: string;
+  output?: string;
+  sources?: SlackJsonObject[];
+}
+
+export interface SlackChatStream extends Entity {
+  ts: string;
+  channel_id: string;
+  thread_ts?: string;
+  team_id: string;
+  user: string;
+  app_id?: string;
+  bot_id?: string;
+  recipient_user_id?: string;
+  recipient_team_id?: string;
+  task_display_mode: "timeline" | "plan";
+  mode?: "markdown_text" | "chunks";
+  state: SlackStreamState;
+  started_at_ms: number;
+  markdown_text: string;
+  plan_title?: string;
+  tasks: SlackStreamTask[];
+  chunk_blocks: SlackJsonObject[];
+  stop_blocks?: SlackJsonObject[];
+  metadata?: SlackJsonObject;
+  icon_emoji?: string;
+  icon_url?: string;
+  username?: string;
+  created_session?: boolean;
+}
