@@ -57,10 +57,47 @@ export interface SlackUser extends Entity {
   last_activity?: number;
 }
 
+export type SlackAgentSessionStatus = "active" | "processing" | "suspended" | "closed";
+
+export type SlackPrStatus = "open" | "draft" | "merged" | "closed" | "blocked" | "";
+
+export type SlackCodeChannelViewType = "html" | "diff" | "block_kit" | "canvas" | "list" | "pull_request";
+
+export interface SlackContextBarItem {
+  key: string;
+  label: string;
+  icon?: string;
+  url?: string;
+  item_type?: "info" | "action";
+  bot_user_id?: string;
+}
+
+export interface SlackAgentResource {
+  url?: string;
+  resource_type?: string;
+  title?: string;
+  provider?: string;
+}
+
+export interface SlackCodeChannelMeta {
+  record_id: string;
+  session_id?: string;
+  origin_link?: { channel_id: string; ts: string };
+  encoded_agent_bot_user_ids: string[];
+  base_branch?: string;
+  head_branch?: string;
+  context_bar_items?: SlackContextBarItem[];
+  summary_message?: { message_ts: string; thread_ts?: string };
+  pr_status?: SlackPrStatus;
+  agent_resource?: SlackAgentResource;
+}
+
 export interface SlackChannel extends Entity {
   channel_id: string;
   team_id: string;
   is_ext_shared?: boolean;
+  is_file_channel?: boolean;
+  code_channel_meta?: SlackCodeChannelMeta;
   name: string;
   is_channel: boolean;
   is_private: boolean;
@@ -174,6 +211,15 @@ export interface SlackEventSubscription {
   signing_secret?: string;
 }
 
+export interface SlackCodeChannelsFeatureConfig {
+  enabled?: boolean;
+  slash_command_url?: string;
+}
+
+export interface SlackAppFeatures {
+  code_channels?: SlackCodeChannelsFeatureConfig;
+}
+
 export interface SlackOAuthApp extends Entity {
   app_id?: string;
   client_id: string;
@@ -187,6 +233,7 @@ export interface SlackOAuthApp extends Entity {
   bot_name?: string;
   interactivity_url?: string;
   event_subscriptions?: SlackEventSubscription;
+  features?: SlackAppFeatures;
 }
 
 export interface SlackInstallation extends Entity {
@@ -395,4 +442,90 @@ export interface SlackUsergroup extends Entity {
   created_by: string;
   updated_by: string;
   deleted_by: string | null;
+}
+
+export interface SlackAgentSessionAgentState {
+  status: SlackAgentSessionStatus;
+  processing_started_at?: number;
+  icon_emoji?: string;
+  icon_url?: string;
+  username?: string;
+}
+
+export interface SlackAgentSession extends Entity {
+  session_key: string;
+  channel_id: string;
+  thread_ts?: string;
+  team_id: string;
+  title?: string;
+  initiator_user_id?: string;
+  status: SlackAgentSessionStatus;
+  agent_statuses: Record<string, SlackAgentSessionAgentState>;
+  created_by_app_id?: string;
+}
+
+export interface SlackCodeChannelView extends Entity {
+  view_id: string;
+  channel_id: string;
+  type: SlackCodeChannelViewType;
+  view_key?: string;
+  name?: string;
+  file_id?: string;
+  canvas_id?: string;
+  list_id?: string;
+  pr_url?: string;
+  content?: string;
+  source_kind?: "content" | "file_id";
+  blocks?: SlackJsonObject[];
+  csp?: SlackJsonObject;
+  access_level?: "read" | "write" | "comment";
+  agent_content_hash?: string;
+  base_branch?: string;
+  head_branch?: string;
+  owner_bot_user_id?: string;
+  content_version: number;
+  date_added: number;
+}
+
+export interface SlackCanvasCommentReply {
+  ts: string;
+  user_id: string;
+  text: string;
+}
+
+export interface SlackCanvasComment {
+  id: string;
+  ts: string;
+  user_id: string;
+  text: string;
+  quoted_text: string;
+  is_resolved: boolean;
+  replies: SlackCanvasCommentReply[];
+}
+
+export interface SlackCanvas extends Entity {
+  canvas_id: string;
+  team_id: string;
+  channel_id?: string;
+  title: string;
+  content: string;
+  creator: string;
+  comments: SlackCanvasComment[];
+}
+
+export interface SlackList extends Entity {
+  list_id: string;
+  team_id: string;
+  channel_ids: string[];
+  title: string;
+  creator: string;
+}
+
+export interface SlackCodeChannelsConfig {
+  disabled_users?: string[];
+  github_connected?: boolean;
+  file_editing_disabled?: boolean;
+  archive_restricted?: boolean;
+  pull_request_views_enabled?: boolean;
+  agent_tasks_disabled?: boolean;
 }

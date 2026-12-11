@@ -38,6 +38,88 @@ export const slackCoverageMatrix: SlackCoverageEntry[] = [
       "Configures an app's Events API request URL and bot event subscriptions behind an issued credential that belongs to the app or a workspace admin. Unsafe request URLs are rejected, the response reports has_signing_secret without echoing it, changing the URL retires the previous subscription, and an explicit empty bot_events list subscribes to nothing.",
   },
   {
+    family: "agents",
+    method: "agents.conversations.create",
+    route: ["GET /api/agents.conversations.create", "POST /api/agents.conversations.create"],
+    status: "supported",
+    testedBy: ["code-channels.test.ts"],
+    notes:
+      "Creates a code channel with record_channel.record_type = agent_channel, session_id idempotency, origin_link validation, privacy inheritance, and feature/user gating.",
+  },
+  {
+    family: "agents",
+    method: "agents.conversations.setProperties",
+    route: ["GET /api/agents.conversations.setProperties", "POST /api/agents.conversations.setProperties"],
+    status: "supported",
+    testedBy: ["code-channels.test.ts"],
+    notes:
+      "Updates context_bar_items (capped at 5 with warning), pr_status, summary_message, agent_resource, and deprecated status/title fields on code channels.",
+  },
+  {
+    family: "agents",
+    method: "agents.conversations.setView",
+    route: ["GET /api/agents.conversations.setView", "POST /api/agents.conversations.setView"],
+    status: "supported",
+    testedBy: ["code-channels.test.ts"],
+    notes:
+      "Creates or updates html, diff (Code tab and keyed), block_kit, canvas, list, and github.com pull_request views with size, ownership, view count, and tab limits.",
+  },
+  {
+    family: "agents",
+    method: "agents.conversations.listViews",
+    route: ["GET /api/agents.conversations.listViews", "POST /api/agents.conversations.listViews"],
+    status: "supported",
+    testedBy: ["code-channels.test.ts"],
+    notes: "Returns session_views for all view types in creation order plus legacy html views.",
+  },
+  {
+    family: "agents",
+    method: "agents.conversations.removeView",
+    route: ["GET /api/agents.conversations.removeView", "POST /api/agents.conversations.removeView"],
+    status: "supported",
+    testedBy: ["code-channels.test.ts"],
+    notes: "Removes a code channel view by view_id or view_key with ownership and ambiguity checks.",
+  },
+  {
+    family: "agents",
+    method: "agents.conversations.archive",
+    route: ["GET /api/agents.conversations.archive", "POST /api/agents.conversations.archive"],
+    status: "supported",
+    testedBy: ["code-channels.test.ts"],
+    notes:
+      "Archives a code channel, persists optional summary_message_ts, shares the summary as a thread reply on the origin message, and dispatches archive events.",
+  },
+  {
+    family: "agents",
+    method: "agents.sessions.setStatus",
+    route: ["GET /api/agents.sessions.setStatus", "POST /api/agents.sessions.setStatus"],
+    status: "supported",
+    testedBy: ["agent-sessions.test.ts"],
+    notes:
+      "Sets agent session lifecycle status for code channels and thread sessions, tracks 1-hour processing timeout, enforces customization scopes, and warns when agent_session_stopped is unsubscribed.",
+  },
+  {
+    family: "agents",
+    method: "agents.sessions.rename",
+    route: ["GET /api/agents.sessions.rename", "POST /api/agents.sessions.rename"],
+    status: "supported",
+    testedBy: ["agent-sessions.test.ts"],
+    notes: "Renames an agent session and, for code channels, renames the underlying channel with rename events.",
+  },
+  {
+    family: "agents",
+    method: "agents.simulation",
+    route: [
+      "POST /_slack/simulate/advance-time",
+      "POST /_slack/simulate/message",
+      "POST /_slack/simulate/session-stop",
+    ],
+    status: "supported",
+    testedBy: ["code-channels.test.ts", "agent-sessions.test.ts"],
+    notes:
+      "Simulation helpers to post a message as a user, press the native Stop button (emitting agent_session_stopped), and advance the emulator clock.",
+  },
+  {
     family: "apps",
     method: "apps.uninstall",
     route: ["GET /api/apps.uninstall", "POST /api/apps.uninstall"],

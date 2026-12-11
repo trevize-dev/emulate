@@ -13,12 +13,16 @@ import {
 } from "./helpers.js";
 import { isSlackTokenInvalidated, isSlackTokenRevoked, slackRequestToken } from "./tokens.js";
 import type {
+  SlackAppFeatures,
+  SlackCanvasComment,
+  SlackCodeChannelsConfig,
   SlackEventSubscription,
   SlackOAuthApp,
   SlackPresence,
   SlackTokenType,
   SlackUserProfile,
 } from "./entities.js";
+import { agentsRoutes } from "./routes/agents.js";
 import { authRoutes } from "./routes/auth.js";
 import { appsRoutes } from "./routes/apps.js";
 import { chatRoutes } from "./routes/chat.js";
@@ -47,6 +51,7 @@ import { slackRequestHeaders } from "./signing.js";
 import { inspectorRoutes } from "./routes/inspector.js";
 
 export { getSlackStore, type SlackStore } from "./store.js";
+export { advanceSlackClockMs, setSlackClockOffsetMs, slackNowMs } from "./clock.js";
 export * from "./entities.js";
 
 export interface SlackSeedConfig {
@@ -68,6 +73,7 @@ export interface SlackSeedConfig {
   channels?: Array<{
     name: string;
     is_ext_shared?: boolean;
+    is_file_channel?: boolean;
     topic?: string;
     purpose?: string;
     is_private?: boolean;
@@ -95,11 +101,27 @@ export interface SlackSeedConfig {
     bot_user_id?: string;
     bot_name?: string;
     interactivity_url?: string;
+    features?: SlackAppFeatures;
     event_subscriptions?: {
       request_url: string;
       bot_events?: string[] | string;
       signing_secret?: string;
     };
+  }>;
+  code_channels?: SlackCodeChannelsConfig;
+  canvases?: Array<{
+    canvas_id?: string;
+    title: string;
+    content?: string;
+    channel?: string;
+    creator?: string;
+    comments?: SlackCanvasComment[];
+  }>;
+  lists?: Array<{
+    list_id?: string;
+    title: string;
+    channels?: string[];
+    creator?: string;
   }>;
   tokens?: Array<{
     token: string;
@@ -128,6 +150,8 @@ export interface SlackSeedConfig {
 
 const DEFAULT_SLACK_SCOPES = [
   "chat:write",
+  "chat:write.customize",
+  "code_channels:manage",
   "channels:read",
   "channels:history",
   "channels:join",
@@ -319,6 +343,7 @@ export function seedFromConfig(store: Store, _baseUrl: string, config: SlackSeed
         team_id: teamId,
         name: ch.name,
         is_ext_shared: ch.is_ext_shared ?? false,
+        ...(ch.is_file_channel ? { is_file_channel: true } : {}),
         is_channel: !isPrivate,
         is_private: isPrivate,
         is_archived: false,
@@ -382,6 +407,9 @@ export function seedFromConfig(store: Store, _baseUrl: string, config: SlackSeed
         if (oa.interactivity_url !== undefined) {
           ss.oauthApps.update(existing.id, { interactivity_url: oa.interactivity_url });
         }
+        if (oa.features !== undefined) {
+          ss.oauthApps.update(existing.id, { features: oa.features });
+        }
         if (oa.event_subscriptions !== undefined) {
           ss.oauthApps.update(existing.id, {
             event_subscriptions: seedEventSubscription(store, oa.event_subscriptions),
@@ -405,6 +433,7 @@ export function seedFromConfig(store: Store, _baseUrl: string, config: SlackSeed
         bot_user_id: oa.bot_user_id,
         bot_name: oa.bot_name,
         interactivity_url: oa.interactivity_url,
+        ...(oa.features ? { features: oa.features } : {}),
         ...(oa.event_subscriptions
           ? { event_subscriptions: seedEventSubscription(store, oa.event_subscriptions) }
           : {}),
@@ -483,6 +512,51 @@ export function seedFromConfig(store: Store, _baseUrl: string, config: SlackSeed
   if (config.strict_scopes !== undefined) {
     store.setData("slack.strict_scopes", config.strict_scopes);
   }
+
+  if (config.code_channels !== undefined) {
+    store.setData("slack.code_channels", config.code_channels);
+  }
+
+  if (config.canvases) {
+    const defaultCreator = ss.users.all()[0]?.user_id ?? "U000000001";
+    for (const canvas of config.canvases) {
+      const canvasId = canvas.canvas_id ?? generateSlackId("F");
+      if (ss.canvases.findOneBy("canvas_id", canvasId)) continue;
+      const channelId = canvas.channel
+        ? (ss.channels.findOneBy("channel_id", canvas.channel)?.channel_id ??
+          ss.channels.findOneBy("name", canvas.channel)?.channel_id ??
+          canvas.channel)
+        : undefined;
+      ss.canvases.insert({
+        canvas_id: canvasId,
+        team_id: teamId,
+        ...(channelId ? { channel_id: channelId } : {}),
+        title: canvas.title,
+        content: canvas.content ?? "",
+        creator: resolveSeedTokenUserId(ss, canvas.creator) ?? defaultCreator,
+        comments: canvas.comments ?? [],
+      });
+    }
+  }
+
+  if (config.lists) {
+    const defaultCreator = ss.users.all()[0]?.user_id ?? "U000000001";
+    for (const list of config.lists) {
+      const listId = list.list_id ?? generateSlackId("F");
+      if (ss.lists.findOneBy("list_id", listId)) continue;
+      const channelIds = (list.channels ?? []).map(
+        (ref) =>
+          ss.channels.findOneBy("channel_id", ref)?.channel_id ?? ss.channels.findOneBy("name", ref)?.channel_id ?? ref,
+      );
+      ss.lists.insert({
+        list_id: listId,
+        team_id: teamId,
+        channel_ids: channelIds,
+        title: list.title,
+        creator: resolveSeedTokenUserId(ss, list.creator) ?? defaultCreator,
+      });
+    }
+  }
 }
 
 function slackWebApiAcceptsGet(method: string, path: string): boolean {
@@ -547,6 +621,7 @@ export const slackPlugin: ServicePlugin = {
     try {
       authRoutes(ctx);
       appsRoutes(ctx);
+      agentsRoutes(ctx);
       chatRoutes(ctx);
       conversationsRoutes(ctx);
       usersRoutes(ctx);

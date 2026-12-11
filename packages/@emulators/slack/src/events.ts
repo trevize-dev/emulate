@@ -21,6 +21,7 @@ import { getSlackStore } from "./store.js";
 const CONVERSATION_SCOPED_EVENT_PREFIXES = [
   "message",
   "app_mention",
+  "agent_session_",
   "reaction_",
   "pin_",
   "member_",
@@ -347,13 +348,22 @@ export async function dispatchSlackEvent(
       unregisterAppSubscriptions(webhooks, appSubscriptionRepo(app.app_id));
       continue;
     }
-    if (!subscribedEvents.includes("*") && !subscribedEvents.includes(appEventName)) continue;
+    const isCodeChannelMessage =
+      normalizedEvent.type === "message" && Boolean(channel?.code_channel_meta) && !channel?.is_im && !channel?.is_mpim;
+    const matchedAppEventName = subscribedEvents.includes("*")
+      ? appEventName
+      : subscribedEvents.includes(appEventName)
+        ? appEventName
+        : isCodeChannelMessage && subscribedEvents.includes("message.session")
+          ? "message.session"
+          : undefined;
+    if (!matchedAppEventName) continue;
 
     const appEvent = slackInstallationEvent(store, installation, normalizedEvent, channel);
     if (!appEvent) continue;
     await syncAppSubscription(store, webhooks, app.app_id, subscription, allowedOrigins, egress);
     await webhooks.dispatch(
-      appEventName,
+      matchedAppEventName,
       undefined,
       buildSlackEventEnvelope(store, teamId, appEvent, installation),
       "slack",

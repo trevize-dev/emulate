@@ -1,4 +1,5 @@
 import type { Context, RouteContext } from "@emulators/core";
+import { formatCodeChannelProperties } from "../agent-sessions.js";
 import type { SlackChannel, SlackMessage, SlackUser } from "../entities.js";
 import { dispatchSlackEvent, resolveSlackEventTeamId } from "../events.js";
 import { isSlackConnectChannel } from "../connect.js";
@@ -32,7 +33,13 @@ export function conversationsRoutes(ctx: RouteContext): void {
   const ss = () => getSlackStore(store);
   const formatChannel = (channel: SlackChannel, viewer?: string, viewerName?: string) => {
     const shared = isSlackConnectChannel(store, channel);
-    return { ...formatConversation(channel, viewer, viewerName), is_ext_shared: shared, is_shared: shared };
+    const properties = formatCodeChannelProperties(store, channel);
+    return {
+      ...formatConversation(channel, viewer, viewerName),
+      is_ext_shared: shared,
+      is_shared: shared,
+      ...(properties ? { properties } : {}),
+    };
   };
   const getAuthSlackUser = (authUser: { login: string }) => getSlackAuthUser(store, authUser);
   const getAuthUserId = (authUser: { login: string }) => getAuthSlackUser(authUser)?.user_id ?? authUser.login;
@@ -617,7 +624,11 @@ export function conversationsRoutes(ctx: RouteContext): void {
 
     const authUserId = getAuthUserId(authUser);
     const authSlackUser = getAuthSlackUser(authUser);
-    if (ch.is_private && !isChannelMember(ch, authSlackUser, authUserId)) {
+    const originChannel = ch.code_channel_meta?.origin_link
+      ? ss().channels.findOneBy("channel_id", ch.code_channel_meta.origin_link.channel_id)
+      : undefined;
+    const isOriginMember = originChannel ? isChannelMember(originChannel, authSlackUser, authUserId) : false;
+    if (ch.is_private && !isChannelMember(ch, authSlackUser, authUserId) && !isOriginMember) {
       return slackError(c, "not_in_channel");
     }
 
