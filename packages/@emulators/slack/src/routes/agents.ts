@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { isIP } from "node:net";
 import type { Context, RouteContext } from "@emulators/core";
 import {
@@ -22,6 +23,7 @@ import type {
   SlackAgentResource,
   SlackAgentSessionStatus,
   SlackChannel,
+  SlackCodeChannelCommand,
   SlackCodeChannelMeta,
   SlackCodeChannelView,
   SlackCodeChannelViewType,
@@ -49,16 +51,59 @@ import {
   slackError,
   slackMessageTextResponseMetadata,
   slackOk,
+  slackResponseUrl,
 } from "../helpers.js";
+import { slackRequestHeaders } from "../signing.js";
 import { getSlackStore } from "../store.js";
 import { reconcileExpiredStreams, stopStreamsForSession } from "../streams.js";
 import { isSlackBotToken, slackRequestToken } from "../tokens.js";
+import { createSlackViewTrigger } from "../view-state.js";
 
 const VIEW_CONTENT_MAX_BYTES = 1_000_000;
 const MAX_PULL_REQUEST_VIEWS = 10;
 const MAX_OTHER_VIEWS = 10;
 const MAX_CHANNEL_TABS = 15;
 const MAX_CONTEXT_BAR_ITEMS = 5;
+const MAX_CHANNEL_COMMANDS = 10;
+const MAX_CANVAS_COMMENTS = 100;
+const MAX_CANVAS_REPLIES = 100;
+const MAX_CANVAS_CONTENT_BYTES = 1_000_000;
+
+const BUILTIN_SLASH_COMMANDS = new Set([
+  "active",
+  "apps",
+  "archive",
+  "away",
+  "call",
+  "close",
+  "collapse",
+  "dm",
+  "dnd",
+  "expand",
+  "feed",
+  "help",
+  "invite",
+  "invite_people",
+  "join",
+  "kick",
+  "leave",
+  "me",
+  "msg",
+  "mute",
+  "open",
+  "prefs",
+  "remind",
+  "remove",
+  "rename",
+  "search",
+  "shortcuts",
+  "shrug",
+  "star",
+  "status",
+  "topic",
+  "unmute",
+  "who",
+]);
 
 const VALID_VIEW_TYPES = new Set<SlackCodeChannelViewType>([
   "html",
@@ -72,7 +117,7 @@ const VALID_VIEW_TYPES = new Set<SlackCodeChannelViewType>([
 const FORBIDDEN_CODE_CHANNEL_FIELDS = ["pr_url", "pr_number", "pr_title", "ci_url", "ci_state"] as const;
 
 export function agentsRoutes(ctx: RouteContext): void {
-  const { app, store, webhooks } = ctx;
+  const { app, store, webhooks, baseUrl } = ctx;
   const ss = () => getSlackStore(store);
 
   const getAuthUserId = (authUser: { login: string }) => getSlackAuthUser(store, authUser)?.user_id ?? authUser.login;
@@ -1371,6 +1416,369 @@ export function agentsRoutes(ctx: RouteContext): void {
       offset_ms: offsetMs,
     });
   });
+
+  // agents.conversations.setCommands
+  app.post("/api/agents.conversations.setCommands", async (c) => {
+    const auth = await requireBotAuth(c);
+    if ("error" in auth) return auth.error;
+
+    const scopeError = requireSlackScopes(c, store, [["code_channels:manage", "channels:manage"]]);
+    if (scopeError) return scopeError;
+
+    const body = await parseSlackBody(c);
+    const channelId = typeof body.channel_id === "string" ? body.channel_id : "";
+    if (!channelId) return slackError(c, "channel_not_found");
+
+    const ch = ss().channels.findOneBy("channel_id", channelId);
+    if (!ch) return slackError(c, "channel_not_found");
+    if (!isCodeChannel(ch)) return slackError(c, "not_agent_channel");
+    if (!isChannelAgentBot(ch, auth.authSlackUser, auth.authUserId)) {
+      return slackError(c, "not_authorized");
+    }
+
+    if (auth.callingApp) {
+      const requestUrl =
+        auth.callingApp.features?.code_channels?.slash_command_url ?? auth.callingApp.interactivity_url;
+      if (!requestUrl) {
+        return slackError(c, "no_actions_url");
+      }
+    }
+
+    const rawCommands = parseJsonArrayField(body.commands);
+    if (!rawCommands) return slackError(c, "invalid_commands");
+
+    const seenNames = new Set<string>();
+    const normalized: SlackCodeChannelCommand[] = [];
+    for (const entry of rawCommands) {
+      if (!isPlainObject(entry)) return slackError(c, "invalid_commands");
+      if (typeof entry.name !== "string" || typeof entry.description !== "string") {
+        return slackError(c, "invalid_commands");
+      }
+      const name = entry.name.trim();
+      const description = entry.description.trim();
+      if (!name || name.startsWith("/") || name.length > 31 || !/^[a-z0-9][a-z0-9_-]*$/i.test(name)) {
+        return slackError(c, "invalid_commands");
+      }
+      if (!description || description.length > 255) {
+        return slackError(c, "invalid_commands");
+      }
+      const lowerName = name.toLowerCase();
+      if (BUILTIN_SLASH_COMMANDS.has(lowerName)) {
+        return slackError(c, "colliding_with_builtin");
+      }
+      if (seenNames.has(lowerName)) {
+        return slackError(c, "duplicate_command");
+      }
+      seenNames.add(lowerName);
+
+      let argumentHint: string | undefined;
+      if (entry.argument_hint !== undefined) {
+        if (typeof entry.argument_hint !== "string" || entry.argument_hint.length > 255) {
+          return slackError(c, "invalid_commands");
+        }
+        argumentHint = entry.argument_hint;
+      }
+      const shouldEscape = parseOptionalSlackBoolean(entry.should_escape);
+      if (entry.should_escape !== undefined && shouldEscape === undefined) {
+        return slackError(c, "invalid_commands");
+      }
+
+      normalized.push({
+        name: lowerName,
+        description,
+        ...(argumentHint !== undefined ? { argument_hint: argumentHint } : {}),
+        ...(shouldEscape !== undefined ? { should_escape: shouldEscape } : {}),
+        ...(auth.callingApp?.app_id ? { app_id: auth.callingApp.app_id } : {}),
+        bot_user_id: auth.authUserId,
+      });
+    }
+
+    const existingByAgent = { ...(ch.code_channel_meta?.commands_by_agent ?? {}) };
+    const otherAgentCommandCount = Object.entries(existingByAgent)
+      .filter(([agentId]) => agentId !== auth.authUserId)
+      .reduce((sum, [, cmds]) => sum + cmds.length, 0);
+    if (otherAgentCommandCount + normalized.length > MAX_CHANNEL_COMMANDS) {
+      return slackError(c, "too_many_commands");
+    }
+
+    if (normalized.length === 0) {
+      delete existingByAgent[auth.authUserId];
+    } else {
+      existingByAgent[auth.authUserId] = normalized;
+    }
+
+    ss().channels.update(ch.id, {
+      code_channel_meta: {
+        ...ch.code_channel_meta!,
+        commands_by_agent: existingByAgent,
+      },
+    });
+
+    return slackOk(c, {
+      channel_id: ch.channel_id,
+      command_count: normalized.length,
+    });
+  });
+
+  // Simulation helper: invoke a code channel slash command and deliver a signed form POST to slash_command_url.
+  app.post("/_slack/simulate/slash-command", async (c) => {
+    const authUser = c.get("authUser");
+    if (!authUser) return slackError(c, "not_authed");
+
+    const body = await parseSlackBody(c);
+    const channelRef =
+      typeof body.channel === "string" ? body.channel : typeof body.channel_id === "string" ? body.channel_id : "";
+    const rawCommand = typeof body.command === "string" ? body.command.trim() : "";
+    const text = typeof body.text === "string" ? body.text : "";
+    const requestedAppId = typeof body.app_id === "string" && body.app_id.trim() ? body.app_id.trim() : undefined;
+
+    if (!channelRef) return slackError(c, "channel_not_found");
+    if (!rawCommand) return slackError(c, "invalid_arguments");
+
+    const ch =
+      ss().channels.findOneBy("channel_id", channelRef) ??
+      ss()
+        .channels.all()
+        .find((item) => !item.is_im && !item.is_mpim && item.name === channelRef);
+    if (!ch) return slackError(c, "channel_not_found");
+    if (!isCodeChannel(ch)) return slackError(c, "not_agent_channel");
+    if (ch.is_archived) return slackError(c, "is_archived");
+
+    const userRef = typeof body.user === "string" ? body.user : getAuthUserId(authUser);
+    const user = ss().users.findOneBy("user_id", userRef) ?? ss().users.findOneBy("name", userRef);
+    if (!user || user.deleted) return slackError(c, "user_not_found");
+    if (!isSlackChannelMember(ch, user, user.user_id)) return slackError(c, "not_in_channel");
+
+    const commandName = rawCommand.replace(/^\//, "").toLowerCase();
+    const allCommands = Object.values(ch.code_channel_meta?.commands_by_agent ?? {}).flat();
+    let matches = allCommands.filter((cmd) => cmd.name === commandName);
+    if (requestedAppId) {
+      matches = matches.filter((cmd) => cmd.app_id === requestedAppId);
+    }
+    if (matches.length === 0) return slackError(c, "command_not_found");
+    if (matches.length > 1) return slackError(c, "ambiguous_command");
+
+    const matched = matches[0]!;
+    const targetApp = matched.app_id
+      ? ss().oauthApps.findOneBy("app_id", matched.app_id)
+      : ss()
+          .oauthApps.all()
+          .find((a) => a.bot_user_id === matched.bot_user_id);
+    const targetUrl = targetApp?.features?.code_channels?.slash_command_url ?? targetApp?.interactivity_url;
+    if (!targetApp?.app_id || !targetUrl) return slackError(c, "no_actions_url");
+
+    const installation = ss()
+      .installations.findBy("app_id", targetApp.app_id)
+      .find((inst) => inst.team_id === ch.team_id);
+    const botId = installation?.bot_id ?? targetApp.bot_id ?? "B000000001";
+    const botUserId = installation?.bot_user_id ?? matched.bot_user_id;
+
+    const trigger = createSlackViewTrigger(store, {
+      team_id: ch.team_id,
+      user_id: user.user_id,
+      app_id: targetApp.app_id,
+    });
+    const responseRecord = ss().responseUrls.insert({
+      response_id: randomUUID(),
+      app_id: targetApp.app_id,
+      bot_id: botId,
+      bot_user_id: botUserId,
+      channel_id: ch.channel_id,
+      message_ts: generateTs(),
+      user_id: user.user_id,
+      is_ephemeral: true,
+      expires_at: slackNowMs(store) + 30 * 60 * 1000,
+      uses: 0,
+    });
+
+    const team = ss().teams.findOneBy("team_id", ch.team_id);
+    const responseUrl = slackResponseUrl(store, baseUrl, responseRecord.response_id);
+    const payloadObj: Record<string, string> = {
+      token: store.getData<string>("slack.verification_token") ?? "emulate-verification-token",
+      team_id: ch.team_id,
+      team_domain: team?.domain ?? "emulate",
+      channel_id: ch.channel_id,
+      channel_name: ch.name,
+      user_id: user.user_id,
+      user_name: user.name,
+      command: `/${matched.name}`,
+      text,
+      api_app_id: targetApp.app_id,
+      response_url: responseUrl,
+      trigger_id: trigger.trigger_id,
+    };
+
+    const formBody = new URLSearchParams(payloadObj).toString();
+    const delivery = ss().interactionDeliveries.insert({
+      app_id: targetApp.app_id,
+      type: "slash_command",
+      payload: payloadObj,
+      status_code: null,
+      success: false,
+    });
+
+    try {
+      const response = await fetch(targetUrl, {
+        method: "POST",
+        body: formBody,
+        headers: slackRequestHeaders(
+          store,
+          formBody,
+          "application/x-www-form-urlencoded",
+          targetApp.event_subscriptions?.signing_secret,
+        ),
+        signal: AbortSignal.timeout(3000),
+      });
+      const responseBody = await response.text();
+      const ok = response.status >= 200 && response.status < 300;
+      ss().interactionDeliveries.update(delivery.id, {
+        status_code: response.status,
+        success: ok,
+      });
+      if (!ok) {
+        return c.json({ ok: false, error: "slash_command_delivery_failed", delivery_id: delivery.id });
+      }
+      return slackOk(c, {
+        delivery_id: delivery.id,
+        payload: payloadObj,
+        response_body: responseBody,
+      });
+    } catch {
+      return c.json({ ok: false, error: "slash_command_delivery_failed", delivery_id: delivery.id });
+    }
+  });
+
+  // agents.conversations.getCanvas
+  app.post("/api/agents.conversations.getCanvas", async (c) => {
+    const auth = await requireBotAuth(c);
+    if ("error" in auth) return auth.error;
+
+    const scopeError = requireSlackScopes(c, store, [["code_channels:manage", "channels:manage"]]);
+    if (scopeError) return scopeError;
+
+    const body = await parseSlackBody(c);
+    const channelId = typeof body.channel === "string" ? body.channel : "";
+    const canvasId = typeof body.canvas_id === "string" ? body.canvas_id : "";
+    const contentFormat = body.content_format === undefined ? "markdown" : body.content_format;
+    const includeResolved = parseOptionalSlackBoolean(body.include_resolved) ?? false;
+
+    if (!channelId) return slackError(c, "channel_not_found");
+    if (contentFormat !== "markdown") return slackError(c, "invalid_arguments");
+    if (body.include_resolved !== undefined && parseOptionalSlackBoolean(body.include_resolved) === undefined) {
+      return slackError(c, "invalid_arguments");
+    }
+
+    const ch = ss().channels.findOneBy("channel_id", channelId);
+    if (!ch) return slackError(c, "channel_not_found");
+    if (!isCodeChannel(ch)) return slackError(c, "not_agent_channel");
+    if (!isAssignedAgentBot(ch, auth.authUserId) || !isSlackChannelMember(ch, auth.authSlackUser, auth.authUserId)) {
+      return slackError(c, "not_authorized");
+    }
+
+    if (!canvasId) return slackError(c, "canvas_not_found");
+    const canvas = ss().canvases.findOneBy("canvas_id", canvasId);
+    const attachedAsView = ss()
+      .codeChannelViews.findBy("channel_id", ch.channel_id)
+      .some((v) => v.type === "canvas" && v.canvas_id === canvasId);
+    if (!canvas || (canvas.channel_id !== ch.channel_id && !attachedAsView)) {
+      return slackError(c, "canvas_not_found");
+    }
+
+    const filtered = includeResolved ? canvas.comments : canvas.comments.filter((comment) => !comment.is_resolved);
+    const hasMoreComments = filtered.length > MAX_CANVAS_COMMENTS;
+    const recentComments = hasMoreComments ? filtered.slice(-MAX_CANVAS_COMMENTS) : filtered;
+
+    return slackOk(c, {
+      canvas_id: canvas.canvas_id,
+      title: canvas.title,
+      content: canvas.content,
+      comments: recentComments.map((comment) => {
+        const hasMoreReplies = comment.replies.length > MAX_CANVAS_REPLIES;
+        const replies = hasMoreReplies ? comment.replies.slice(-MAX_CANVAS_REPLIES) : comment.replies;
+        return {
+          id: comment.id,
+          ts: comment.ts,
+          user_id: comment.user_id,
+          text: comment.text,
+          quoted_text: comment.quoted_text,
+          is_resolved: comment.is_resolved,
+          replies,
+          has_more_replies: hasMoreReplies,
+        };
+      }),
+      has_more_comments: hasMoreComments,
+    });
+  });
+
+  // agents.conversations.setCanvasContent
+  app.post("/api/agents.conversations.setCanvasContent", async (c) => {
+    const auth = await requireBotAuth(c);
+    if ("error" in auth) return auth.error;
+
+    const scopeError = requireSlackScopes(c, store, [["code_channels:manage", "channels:manage"]]);
+    if (scopeError) return scopeError;
+
+    const body = await parseSlackBody(c);
+    const channelId = typeof body.channel === "string" ? body.channel : "";
+    const canvasId = typeof body.canvas_id === "string" ? body.canvas_id : "";
+    const content = typeof body.content === "string" ? body.content : undefined;
+
+    if (!channelId) return slackError(c, "channel_not_found");
+    if (content === undefined) return slackError(c, "invalid_arguments");
+
+    const ch = ss().channels.findOneBy("channel_id", channelId);
+    if (!ch) return slackError(c, "channel_not_found");
+    if (!isCodeChannel(ch)) return slackError(c, "not_agent_channel");
+    if (!isAssignedAgentBot(ch, auth.authUserId) || !isSlackChannelMember(ch, auth.authSlackUser, auth.authUserId)) {
+      return slackError(c, "not_authorized");
+    }
+
+    if (!canvasId) return slackError(c, "canvas_not_found");
+    const canvas = ss().canvases.findOneBy("canvas_id", canvasId);
+    const attachedAsView = ss()
+      .codeChannelViews.findBy("channel_id", ch.channel_id)
+      .some((v) => v.type === "canvas" && v.canvas_id === canvasId);
+    if (!canvas || (canvas.channel_id !== ch.channel_id && !attachedAsView)) {
+      return slackError(c, "canvas_not_found");
+    }
+
+    if (Buffer.byteLength(content, "utf8") > MAX_CANVAS_CONTENT_BYTES) {
+      return slackError(c, "content_too_large");
+    }
+
+    if (canvas.content === content) {
+      return slackOk(c, {
+        canvas_id: canvas.canvas_id,
+        sections_changed_count: 0,
+      });
+    }
+
+    const sectionsChangedCount = countChangedMarkdownSections(canvas.content, content);
+    ss().canvases.update(canvas.id, { content });
+
+    return slackOk(c, {
+      canvas_id: canvas.canvas_id,
+      sections_changed_count: sectionsChangedCount,
+    });
+  });
+}
+
+function splitMarkdownSections(markdown: string): string[] {
+  return markdown
+    .split(/\n{2,}/)
+    .map((section) => section.trim())
+    .filter(Boolean);
+}
+
+function countChangedMarkdownSections(previous: string, next: string): number {
+  const prevSections = splitMarkdownSections(previous);
+  const nextSections = splitMarkdownSections(next);
+  const maxLen = Math.max(prevSections.length, nextSections.length);
+  let changed = 0;
+  for (let i = 0; i < maxLen; i++) {
+    if (prevSections[i] !== nextSections[i]) changed++;
+  }
+  return Math.max(changed, 1);
 }
 
 function isPlainObject(value: unknown): value is SlackJsonObject {

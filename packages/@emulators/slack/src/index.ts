@@ -408,6 +408,7 @@ export function seedFromConfig(store: Store, _baseUrl: string, config: SlackSeed
           ss.oauthApps.update(existing.id, { interactivity_url: oa.interactivity_url });
         }
         if (oa.features !== undefined) {
+          validateAppFeatures(oa.features);
           ss.oauthApps.update(existing.id, { features: oa.features });
         }
         if (oa.event_subscriptions !== undefined) {
@@ -421,6 +422,7 @@ export function seedFromConfig(store: Store, _baseUrl: string, config: SlackSeed
         continue;
       }
 
+      if (oa.features !== undefined) validateAppFeatures(oa.features);
       ss.oauthApps.insert({
         app_id: oa.app_id ?? generateSlackId("A"),
         client_id: oa.client_id,
@@ -584,13 +586,16 @@ export const slackPlugin: ServicePlugin = {
       if (c.req.path.startsWith("/api/") && token && isSlackTokenInvalidated(store, token)) {
         return slackError(c, "invalid_auth");
       }
-      // In strict mode an unknown token is invalid credentials instead of the fallback user. oauth.v2.access takes
-      // HTTP Basic client credentials, not a Slack token, so it is not checked.
+      // In strict mode an unknown token is invalid credentials instead of the fallback user. oauth.v2.access and
+      // openid.connect.token take HTTP Basic client credentials, not a Slack token, so they are not checked.
       if (
         c.req.path.startsWith("/api/") &&
         token &&
         isSlackStrictScopes(store) &&
-        !(c.req.path === "/api/oauth.v2.access" && /^Basic\s/i.test(c.req.header("Authorization") ?? "")) &&
+        !(
+          (c.req.path === "/api/oauth.v2.access" || c.req.path === "/api/openid.connect.token") &&
+          /^Basic\s/i.test(c.req.header("Authorization") ?? "")
+        ) &&
         !getSlackStore(store).tokens.findOneBy("token", token) &&
         !tokenMap?.has(token)
       ) {
@@ -650,6 +655,23 @@ export const slackPlugin: ServicePlugin = {
 };
 
 export default slackPlugin;
+
+function validateAppFeatures(features: SlackAppFeatures): void {
+  const url = features.code_channels?.slash_command_url;
+  if (url === undefined) return;
+  if (typeof url !== "string" || url.length > 3000) {
+    throw new Error("Slack features.code_channels.slash_command_url must be at most 3000 characters");
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error("Slack features.code_channels.slash_command_url must be an absolute http(s) URL");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("Slack features.code_channels.slash_command_url must use http or https");
+  }
+}
 
 function seedEventSubscription(
   store: Store,

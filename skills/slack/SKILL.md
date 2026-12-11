@@ -900,9 +900,18 @@ Each attempt gets an increasing `X-Slack-Retry-Num`, starting at `1`, and `X-Sla
 
 Retries are explicit, with no automatic scheduling or three-attempt limit. Only the latest 1,000 event deliveries are retained in memory, so retries are unavailable after their history is evicted or the emulator restarts. Unknown events return `event_not_found`, and an inactive subscription returns `subscription_inactive`.
 
+## Slack Code, Agent Sessions, Chat Streaming & Sign in with Slack
+
+- Code channels: `agents.conversations.create`, `setProperties`, `setView`, `listViews`, `removeView`, `setCommands`, `getCanvas`, `setCanvasContent`, `archive`. Enable per app with `oauth_apps[].features.code_channels: { enabled: true, slash_command_url: "..." }`. Configure gating and GitHub connection under `slack.code_channels` (`disabled_users`, `github_connected`, `file_editing_disabled`, `archive_restricted`, `pull_request_views_enabled`, `agent_tasks_disabled`).
+- Agent sessions: `agents.sessions.setStatus` (`active`, `processing`, `suspended`, `closed`) and `agents.sessions.rename`. `processing` falls back to `active` after 1 hour.
+- Chat streaming: `chat.startStream`, `chat.appendStream`, and `chat.stopStream` supporting `markdown_text` or `chunks` (`markdown_text`, `task_update`, `plan_update`, `blocks`), 12,000-character limit, and 10-minute lifetime.
+- Events: `message.session` delivers code channel messages without duplicating `message.channels` or `message.groups`; `agent_session_stopped` fires when a user clicks Stop.
+- Sign in with Slack (OpenID Connect): `GET /.well-known/openid-configuration`, `GET /openid/connect/keys`, `GET /openid/connect/authorize`, `POST /openid/connect/authorize/callback`, `POST /api/openid.connect.token`, and `POST /api/openid.connect.userInfo`.
+- Simulation endpoints: `POST /_slack/simulate/message`, `POST /_slack/simulate/session-stop`, `POST /_slack/simulate/slash-command`, and `POST /_slack/simulate/advance-time`.
+
 ## Current Limits
 
-Slack Connect invitation and approval flows, per-workspace channel settings, other Enterprise Grid admin APIs, Audit Logs API, SCIM, Legal Holds, Socket Mode, slash commands, shortcuts, and interaction types other than button actions and modal submissions, reminders, stars, calls, canvases, lists, functions, workflows, chat streaming, legacy `files.upload`, exact rate limiting, and paid-plan behavior are not implemented.
+Slack Connect invitation and approval flows, per-workspace channel settings, other Enterprise Grid admin APIs, Audit Logs API, SCIM, Legal Holds, Socket Mode, manifest slash commands outside code channels, shortcuts, and interaction types other than button actions, modal submissions, and code channel slash commands, reminders, stars, calls, standalone `canvases.*` / `lists.*` CRUD APIs, functions, workflows, legacy `files.upload`, exact rate limiting, and paid-plan behavior are not implemented.
 
 ## Common Patterns
 

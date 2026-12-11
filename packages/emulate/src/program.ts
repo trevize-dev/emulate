@@ -253,6 +253,16 @@ Slack event callbacks:
   Inner events include event_ts; message events identify channel, group, im, or mpim in channel_type.
   Issued or seeded bot tokens add stored bot identity to messages, history, and replies.
   Removing an installed bot emits channel_left or group_left with actor_id and event_ts.
+
+Slack Code, agent sessions, streaming, and Sign in with Slack:
+  agents.conversations.create, setProperties, setView, listViews, removeView, setCommands, getCanvas, setCanvasContent,
+  and archive manage code channels; agents.sessions.setStatus and rename manage sessions (1-hour processing fallback).
+  chat.startStream, appendStream, and stopStream support markdown_text and chunk streaming with a 10-minute timeout.
+  Enable per app via slack.oauth_apps[].features.code_channels (enabled, slash_command_url).
+  Use POST /_slack/simulate/message, /_slack/simulate/session-stop, /_slack/simulate/slash-command, and
+  /_slack/simulate/advance-time to drive events, slash commands, and timeouts in tests.
+  Sign in with Slack exposes /.well-known/openid-configuration, /openid/connect/authorize, /openid/connect/keys,
+  /api/openid.connect.token, and /api/openid.connect.userInfo.
 `,
     );
 

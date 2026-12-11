@@ -230,7 +230,7 @@ export const SERVICE_REGISTRY: Record<ServiceName, ServiceEntry> = {
   slack: {
     label: "Slack API emulator",
     endpoints:
-      "auth, chat, conversations, users, profiles, presence, files, pins, bookmarks, views, search, reactions, team, OAuth, incoming webhooks, inspector",
+      "auth, chat, streaming, agents, code channels, conversations, users, profiles, presence, files, pins, bookmarks, views, search, reactions, team, OAuth, OpenID Connect, incoming webhooks, inspector",
     async load() {
       const mod = await import("@emulators/slack");
       return { plugin: mod.slackPlugin, seedFromConfig: mod.seedFromConfig };

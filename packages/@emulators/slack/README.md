@@ -13,18 +13,40 @@ npm install @emulators/slack
 ## Endpoints
 
 ### Auth & Chat
-- `POST /api/auth.test` — test authentication
-- `POST /api/chat.postMessage` — post message with text or rich payload fields (supports threads via `thread_ts` and DM user IDs)
-- `POST /api/chat.postEphemeral` — post ephemeral message outside channel history
-- `POST /api/chat.update` — update message text and rich payload fields
-- `POST /api/chat.delete` — delete message
-- `GET /api/chat.getPermalink` / `POST /api/chat.getPermalink` — get message permalink
-- `POST /api/chat.scheduleMessage` — schedule pending message
-- `POST /api/chat.deleteScheduledMessage` — delete pending scheduled message
-- `POST /api/chat.scheduledMessages.list` — list pending scheduled messages
-- `POST /api/chat.meMessage` — /me message
+- `POST /api/auth.test`: test authentication
+- `POST /api/chat.postMessage`: post message with text or rich payload fields (supports threads via `thread_ts` and DM user IDs)
+- `POST /api/chat.postEphemeral`: post ephemeral message outside channel history
+- `POST /api/chat.update`: update message text and rich payload fields
+- `POST /api/chat.delete`: delete message
+- `GET /api/chat.getPermalink` / `POST /api/chat.getPermalink`: get message permalink
+- `POST /api/chat.scheduleMessage`: schedule pending message
+- `POST /api/chat.deleteScheduledMessage`: delete pending scheduled message
+- `POST /api/chat.scheduledMessages.list`: list pending scheduled messages
+- `POST /api/chat.meMessage`: `/me` message
+- `POST /api/chat.startStream`: start a streaming message in a thread or top-level in a code channel
+- `POST /api/chat.appendStream`: append `markdown_text` or `chunks` (`markdown_text`, `task_update`, `plan_update`, `blocks`) to an active stream
+- `POST /api/chat.stopStream`: finalize a streaming message with optional trailing blocks, metadata, and `session_status`
 
-`chat.postMessage`, `chat.postEphemeral`, `chat.update`, and `chat.scheduleMessage` accept `markdown_text` in place of `text`. The emulator stores the Markdown source as the message `text` and adds no blocks, since Slack doesn't document how it reads such a message back. Sending `markdown_text` with a non-empty `text` or with `blocks` returns `markdown_text_conflict`, and an empty `markdown_text` counts as no text. Slack's 12,000-character limit for `markdown_text` is not enforced.
+`chat.postMessage`, `chat.postEphemeral`, `chat.update`, and `chat.scheduleMessage` accept `markdown_text` in place of `text`. The emulator stores the Markdown source as the message `text` and adds no blocks, since Slack doesn't document how it reads such a message back. Sending `markdown_text` with a non-empty `text` or with `blocks` returns `markdown_text_conflict`, and an empty `markdown_text` counts as no text. Slack's 12,000-character limit for `markdown_text` is enforced on streaming (`chat.startStream`, `chat.appendStream`, `chat.stopStream`), where exceeding 12,000 accumulated characters returns `msg_too_long`.
+
+### Slack Code & Agent Sessions
+- `POST /api/agents.conversations.create`: create a code channel (`properties.record_channel.record_type === "agent_channel"`), with `session_id` idempotency, `origin_link` inheritance, and app/user gating
+- `POST /api/agents.conversations.setProperties`: set `code_channel.context_bar_items` (capped at 5 with `too_many_context_bar_items` warning), `code_channel.pr_status`, `code_channel.summary_message`, and `agent_resource`
+- `POST /api/agents.conversations.setView`: create or update `html`, `diff` (Code tab or keyed), `block_kit`, `canvas`, `list`, and `pull_request` views (1 MB cap, 10 PR views, 10 other views, 15 channel tabs)
+- `POST /api/agents.conversations.listViews`: list all attached `session_views` and legacy HTML `views`
+- `POST /api/agents.conversations.removeView`: remove a view by `view_id` or `view_key`
+- `POST /api/agents.conversations.setCommands`: register per-agent slash commands on a code channel (max 10 across all agents)
+- `POST /api/agents.conversations.getCanvas`: read a code channel canvas as markdown with comment threads
+- `POST /api/agents.conversations.setCanvasContent`: update canvas markdown while preserving anchored comments
+- `POST /api/agents.conversations.archive`: archive a code channel and share an optional `summary_message_ts` back as a thread reply on the origin message
+- `POST /api/agents.sessions.setStatus`: set session status (`active`, `processing`, `suspended`, `closed`) for code channels (without `thread_ts`) or thread sessions (with `thread_ts`), with a 1-hour `processing` timeout back to `active`
+- `POST /api/agents.sessions.rename`: rename a session and, for code channels, rename the underlying channel
+
+### Code Channel & Streaming Simulation Helpers
+- `POST /_slack/simulate/message`: post a message in a channel as a specified user (triggers `message`, `message.session`, and `app_mention` events)
+- `POST /_slack/simulate/session-stop`: simulate a user pressing the native Stop button (stops active streams, marks them `stopped_by_user`, and emits `agent_session_stopped` with `streaming_message_ts`)
+- `POST /_slack/simulate/slash-command`: invoke a registered code channel slash command, delivering a signed `application/x-www-form-urlencoded` POST to `features.code_channels.slash_command_url` with a working `response_url` and `trigger_id`
+- `POST /_slack/simulate/advance-time`: advance the emulator clock by `seconds` or `ms` to test the 1-hour `processing` fallback and 10-minute stream timeout without waiting (also exported programmatically as `advanceSlackClockMs`, `setSlackClockOffsetMs`, and `slackNowMs`)
 
 ### Conversations
 - `POST /api/conversations.list` — list conversations (cursor pagination, `types`, `exclude_archived`)
@@ -170,13 +192,19 @@ A button payload's `response_url` accepts JSON without a bearer token, up to fiv
 
 A modal receiver must acknowledge within three seconds. An empty HTTP 200 closes the submitted view, while `response_action: "clear"` closes its stack. `errors` retains the view and returns block errors; `update` replaces its contents; `push` adds a new view subject to the three-view limit. Delivery failures and invalid acknowledgements leave the modal open. Shortcuts, slash commands, non-button actions, `view_closed`, and `block_suggestion` are not simulated.
 
-### OAuth
-- `GET /oauth/v2/authorize` — authorization (shows user picker)
-- `POST /oauth/v2/authorize/callback` — local user picker callback that creates the auth code
-- `POST /api/oauth.v2.access` — token exchange
+### OAuth & Sign in with Slack (OpenID Connect)
+- `GET /oauth/v2/authorize`: OAuth v2 authorization (shows user picker)
+- `POST /oauth/v2/authorize/callback`: local user picker callback that creates the OAuth v2 auth code
+- `POST /api/oauth.v2.access`: OAuth v2 token exchange
+- `GET /.well-known/openid-configuration`: OpenID Connect discovery document
+- `GET /openid/connect/keys`: JWKS publishing the RS256 public key for `id_token` verification
+- `GET /openid/connect/authorize`: Sign in with Slack authorization page (`openid`, `email`, `profile` scopes, optional `nonce` and PKCE)
+- `POST /openid/connect/authorize/callback`: local callback creating the OpenID Connect authorization code
+- `POST /api/openid.connect.token`: exchange an OpenID authorization code or refresh token for a user token and RS256-signed `id_token`
+- `POST /api/openid.connect.userInfo`: return OpenID Connect identity claims for an authenticated user token
 
 ### Inspector
-- `GET /` — tabbed local inspector for conversations, messages, files, views, auth records, incoming webhooks, event subscriptions, and event deliveries
+- `GET /`: tabbed local inspector for conversations, messages, code channels (views with escaped diff and HTML source, context bar, PR status, sessions, and streaming messages), files, views, auth records, incoming webhooks, event subscriptions, and event deliveries
 
 When a supported write emits an `event_callback`, the payload includes the inner `event` and outer `token`, `api_app_id`, `authorizations`, `team_id`, `event_id`, and integer Unix-seconds `event_time`. The team comes from the presented Slack token's installation; development tokens without a stored Slack record fall back to the affected channel, user, or file's team, then the seeded workspace team (or `T000000001`). Incoming webhook posts use their webhook record's team, or the target channel's team when no record matches. Each logical event has a distinct `event_id` shared by deliveries to multiple subscribers.
 
@@ -192,7 +220,21 @@ Slack accepts the token as an `Authorization: Bearer <token>` header, or as a `t
 
 ## Current Limits
 
-Slack Connect invitation and approval flows, per-workspace channel settings, other Enterprise Grid admin APIs, Audit Logs API, SCIM, Legal Holds, Socket Mode, slash commands, shortcuts, and interaction types other than button actions and modal submissions, reminders, stars, calls, canvases, lists, functions, workflows, chat streaming, legacy `files.upload`, exact rate limiting, and paid-plan behavior are not implemented.
+Slack Connect invitation and approval flows, per-workspace channel settings, other Enterprise Grid admin APIs, Audit Logs API, SCIM, Legal Holds, Socket Mode, manifest slash commands (non-code-channel), shortcuts, and interaction types other than button actions, modal submissions, and code channel slash commands, reminders, stars, calls, standalone `canvases.*` / `lists.*` CRUD APIs, functions, workflows, legacy `files.upload`, exact rate limiting, and paid-plan behavior are not implemented.
+
+## Assumed behaviour
+
+Where Slack's public reference pages are silent or internally inconsistent, the emulator adopts the following explicit defaults:
+
+- **`agents.conversations.archive` with `summary_message_ts`**: Slack's argument and error tables state that `summary_message_ts` shares the message as a thread reply on the origin message and fails with `no_origin_link` or `summary_message_not_found`, whereas the Usage info section says Slack records `code_channel.summary_message` and ignores missing timestamps. The emulator validates `origin_link`, the origin channel and message, and `summary_message_ts`, records `code_channel.summary_message`, and posts the summary message as a thread reply on the origin message.
+- **`agent_session_stopped` status transition**: The `agent_session_stopped` event reference and Agent Sessions guide state that Slack does not automatically update the session status when the user clicks Stop (the app transitions the status), while the Code Channel Lifecycle page states that Slack updates it automatically. The emulator follows the event reference: it stops active streams (marking them `stopped_by_user`), populates `streaming_message_ts`, and leaves the session status for the app to update.
+- **`agents.conversations.create` channel naming and card unfurling**: Because `name` accepts friendly titles with spaces and capitals (for example `"Migrate billing cron to Temporal"`), the emulator stores the original text as `agent_session.title`, derives a lowercase slug for `channel.name` (appending a numeric suffix on collision), and appends a `code_channel_card` attachment on the origin message rather than posting an extra reply message.
+- **`agents.conversations.create` feature gating**: When the calling token belongs to a seeded OAuth app, `oauth_apps[].features.code_channels.enabled` must be `true` or the call returns `feature_disabled`. Unbound development tokens without an app record are allowed unless a single seeded app explicitly sets `enabled: false`.
+- **`chat.startStream` in code channels**: In regular channel threads, `thread_ts`, `recipient_user_id`, and `recipient_team_id` are required. In code channels, `thread_ts` (and `"0"`), `recipient_user_id`, and `recipient_team_id` are optional for top-level streaming messages.
+- **`agents.conversations.setView` GitHub connection default**: `slack.code_channels.github_connected` defaults to `true` so local tests do not receive unexpected warnings; set `github_connected: false` in seed config to emit the `github_not_connected` warning on `pull_request` views.
+- **`agents.conversations.setCanvasContent` section diffing**: Markdown sections are split on blank lines (`\n\n`) to compute `sections_changed_count`, returning `0` on byte-for-byte identical content and preserving all existing comments.
+- **Sign in with Slack issuer**: `/.well-known/openid-configuration` and signed RS256 `id_token` JWTs set `iss` to the emulator's `baseUrl` (for example `http://localhost:4003`) so standard OIDC relying parties pointed at the emulator validate `iss` and JWKS cleanly.
+- **Simulation helpers**: `POST /_slack/simulate/message`, `POST /_slack/simulate/session-stop`, `POST /_slack/simulate/slash-command`, and `POST /_slack/simulate/advance-time` are emulator-only endpoints not present on Slack's production API.
 
 ## Seed Configuration
 

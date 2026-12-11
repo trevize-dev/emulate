@@ -1,9 +1,13 @@
 import type { InspectorTab, RouteContext, WebhookDelivery, WebhookSubscription } from "@emulators/core";
 import { escapeAttr, escapeHtml, renderInspectorPage } from "@emulators/core";
+import { reconcileAgentSessionTimeouts } from "../agent-sessions.js";
 import { getSlackStore } from "../store.js";
 import type {
+  SlackAgentSession,
   SlackBookmark,
   SlackChannel,
+  SlackChatStream,
+  SlackCodeChannelView,
   SlackEphemeralMessage,
   SlackIncomingWebhook,
   SlackInstallation,
@@ -22,6 +26,7 @@ const SERVICE_LABEL = "Slack";
 const INSPECTOR_TABS: InspectorTab[] = [
   { id: "messages", label: "Messages", href: "/?tab=messages" },
   { id: "channels", label: "Channels", href: "/?tab=channels" },
+  { id: "agents", label: "Agents", href: "/?tab=agents" },
   { id: "files", label: "Files", href: "/?tab=files" },
   { id: "views", label: "Views", href: "/?tab=views" },
   { id: "auth", label: "Auth", href: "/?tab=auth" },
@@ -147,6 +152,7 @@ function channelLabel(ch: SlackChannel): string {
 }
 
 function channelKind(ch: SlackChannel): string {
+  if (ch.code_channel_meta) return ch.is_private ? "Code (Private)" : "Code (Public)";
   if (ch.is_im) return "DM";
   if (ch.is_mpim) return "MPIM";
   if (ch.is_private) return "Private";
@@ -192,15 +198,17 @@ export function inspectorRoutes(ctx: RouteContext): void {
     const body =
       activeTab === "channels"
         ? renderChannelsView(users)
-        : activeTab === "files"
-          ? renderFilesView(users)
-          : activeTab === "views"
-            ? renderViewsView(users)
-            : activeTab === "auth"
-              ? renderAuthView()
-              : activeTab === "events"
-                ? renderEventsView()
-                : renderMessagesView(c.req.query("channel") ?? "", users);
+        : activeTab === "agents"
+          ? renderAgentsView(users)
+          : activeTab === "files"
+            ? renderFilesView(users)
+            : activeTab === "views"
+              ? renderViewsView(users)
+              : activeTab === "auth"
+                ? renderAuthView()
+                : activeTab === "events"
+                  ? renderEventsView()
+                  : renderMessagesView(c.req.query("channel") ?? "", users);
 
     return c.html(
       renderInspectorPage(
@@ -347,6 +355,60 @@ export function inspectorRoutes(ctx: RouteContext): void {
     ].join("\n");
   }
 
+  function renderAgentsView(users: Map<string, string>): string {
+    const codeChannels = sortedChannels(
+      ss()
+        .channels.all()
+        .filter((ch) => Boolean(ch.code_channel_meta)),
+    );
+    const sessions = ss()
+      .agentSessions.all()
+      .map((session) => reconcileAgentSessionTimeouts(store, session))
+      .sort((a, b) => b.id - a.id);
+    const sessionsByChannel = new Map(sessions.filter((s) => !s.thread_ts).map((s) => [s.channel_id, s]));
+    const codeViews = ss()
+      .codeChannelViews.all()
+      .sort((a, b) => b.id - a.id);
+    const streams = ss()
+      .streams.all()
+      .sort((a, b) => b.id - a.id);
+
+    const codeChannelsTable = renderTable(
+      ["ID", "Name", "Session Status", "PR Status", "Context Bar", "Commands", "State"],
+      codeChannels.map((ch) => {
+        const meta = ch.code_channel_meta!;
+        const session = sessionsByChannel.get(ch.channel_id);
+        const contextBar = (meta.context_bar_items ?? []).map((item) => `${item.key}: ${item.label}`).join(", ");
+        const commands = Object.values(meta.commands_by_agent ?? {})
+          .flat()
+          .map((cmd) => `/${cmd.name}`)
+          .join(", ");
+        return [
+          escapeHtml(ch.channel_id),
+          linkCell(`/?tab=messages&channel=${encodeURIComponent(ch.channel_id)}`, channelLabel(ch)),
+          renderSessionStatusBadge(session?.status ?? "active"),
+          meta.pr_status ? badge(meta.pr_status, meta.pr_status === "blocked" ? "denied" : "requested") : "",
+          escapeHtml(contextBar),
+          escapeHtml(commands),
+          ch.is_archived ? badge("archived", "denied") : badge("open", "granted"),
+        ];
+      }),
+      "No code channels in the emulator store.",
+    );
+
+    const codeViewsBody =
+      codeViews.length === 0
+        ? '<p class="inspector-empty">No code channel views have been created.</p>'
+        : renderCodeViewsTable(codeViews, users) + renderCodeViewSources(codeViews);
+
+    return [
+      renderSection("Code Channels", codeChannelsTable),
+      renderSection("Code Channel Views", codeViewsBody),
+      renderSection("Agent Sessions", renderAgentSessionsTable(sessions, users)),
+      renderSection("Streaming Messages", renderStreamsTable(streams, users)),
+    ].join("\n");
+  }
+
   function renderFilesView(users: Map<string, string>): string {
     const files = ss()
       .files.all()
@@ -438,6 +500,75 @@ export function inspectorRoutes(ctx: RouteContext): void {
       renderSection("Last Errors", renderDeliveriesTable(failed, subscriptions, "No failed Slack event deliveries.")),
     ].join("\n");
   }
+}
+
+function renderSessionStatusBadge(status: string): string {
+  if (status === "processing") return badge(status, "requested");
+  if (status === "suspended" || status === "closed") return badge(status, "denied");
+  return badge(status, "granted");
+}
+
+function renderCodeViewsTable(views: SlackCodeChannelView[], users: Map<string, string>): string {
+  return renderTable(
+    ["Channel", "View ID", "Type", "Key", "Name", "Version", "Owner", "Target"],
+    views.map((view) => [
+      escapeHtml(view.channel_id),
+      escapeHtml(view.view_id),
+      badge(view.type, "requested"),
+      escapeHtml(view.view_key ?? ""),
+      escapeHtml(view.name ?? ""),
+      escapeHtml(String(view.content_version)),
+      escapeHtml(view.owner_bot_user_id ? userLabel(users, view.owner_bot_user_id) : "shared"),
+      escapeHtml(view.pr_url ?? view.canvas_id ?? view.list_id ?? view.file_id ?? ""),
+    ]),
+    "No code channel views have been created.",
+  );
+}
+
+/** Displays diff and HTML view source as escaped text inside collapsible details so HTML is never executed. */
+function renderCodeViewSources(views: SlackCodeChannelView[]): string {
+  const withContent = views.filter((view) => typeof view.content === "string" && view.content.length > 0);
+  if (withContent.length === 0) return "";
+  return withContent
+    .map(
+      (view) =>
+        `<details class="inspector-detail"><summary>${escapeHtml(view.channel_id)} / ${escapeHtml(view.view_id)} (${escapeHtml(view.type)}${view.name ? `: ${escapeHtml(view.name)}` : ""})</summary><pre class="inspector-json">${escapeHtml(view.content ?? "")}</pre></details>`,
+    )
+    .join("\n");
+}
+
+function renderAgentSessionsTable(sessions: SlackAgentSession[], users: Map<string, string>): string {
+  return renderTable(
+    ["Channel", "Thread TS", "Status", "Title", "Initiator"],
+    sessions.map((session) => [
+      escapeHtml(session.channel_id),
+      escapeHtml(session.thread_ts ?? ""),
+      renderSessionStatusBadge(session.status),
+      escapeHtml(session.title ?? ""),
+      escapeHtml(session.initiator_user_id ? userLabel(users, session.initiator_user_id) : ""),
+    ]),
+    "No agent sessions in the emulator store.",
+  );
+}
+
+function renderStreamsTable(streams: SlackChatStream[], users: Map<string, string>): string {
+  return renderTable(
+    ["Channel", "TS", "User", "State", "Mode", "Text", "Tasks"],
+    streams.map((stream) => {
+      const stateTone = stream.state === "streaming" ? "requested" : stream.state === "stopped" ? "granted" : "denied";
+      const taskSummary = stream.tasks.map((task) => `${task.id}: ${task.title} [${task.status}]`).join("; ");
+      return [
+        escapeHtml(stream.channel_id),
+        escapeHtml(stream.ts),
+        escapeHtml(userLabel(users, stream.user)),
+        badge(stream.state, stateTone),
+        escapeHtml(`${stream.mode ?? "unset"} / ${stream.task_display_mode}`),
+        escapeHtml(stream.markdown_text),
+        escapeHtml(taskSummary),
+      ];
+    }),
+    "No streaming messages in the emulator store.",
+  );
 }
 
 function renderMessagesTable(messages: SlackMessage[], users: Map<string, string>, empty: string): string {

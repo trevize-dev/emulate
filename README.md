@@ -1108,6 +1108,12 @@ Slack accepts the token as an `Authorization: Bearer <token>` header, or as a `t
 - `POST /api/chat.deleteScheduledMessage` - delete pending scheduled message
 - `POST /api/chat.scheduledMessages.list` - list pending scheduled messages
 - `POST /api/chat.meMessage` - /me message
+- `POST /api/chat.startStream` / `chat.appendStream` / `chat.stopStream` - stream messages (`markdown_text` or `chunks` with `task_update`, `plan_update`, and `blocks`) in threads or top-level in code channels
+
+### Slack Code & Agent Sessions
+- `POST /api/agents.conversations.create` / `setProperties` / `setView` / `listViews` / `removeView` / `setCommands` / `getCanvas` / `setCanvasContent` / `archive` - manage code channels, context bar, PR status, views (HTML, diff, Block Kit, canvas, list, GitHub PR), per-channel slash commands, and canvas content
+- `POST /api/agents.sessions.setStatus` / `agents.sessions.rename` - manage agent session status (with 1-hour `processing` timeout fallback) and titles
+- `POST /_slack/simulate/message`, `POST /_slack/simulate/session-stop`, `POST /_slack/simulate/slash-command`, and `POST /_slack/simulate/advance-time` - local simulation helpers for user messages (`message.session` and `app_mention`), Stop button (`agent_session_stopped`), code channel slash commands, and advancing the emulator clock
 
 ### Conversations
 - `POST /api/conversations.list` - list conversations (cursor pagination, `types`, `exclude_archived`)
@@ -1251,10 +1257,13 @@ A button payload's `response_url` accepts JSON without a bearer token, up to fiv
 
 A modal receiver must acknowledge within three seconds. An empty HTTP 200 closes the submitted view, while `response_action: "clear"` closes its stack. `errors` retains the view and returns block errors; `update` replaces its contents; `push` adds a new view subject to the three-view limit. Delivery failures and invalid acknowledgements leave the modal open. Shortcuts, slash commands, non-button actions, `view_closed`, and `block_suggestion` are not simulated.
 
-### OAuth
+### OAuth & Sign in with Slack
 - `GET /oauth/v2/authorize` - authorization (shows user picker)
 - `POST /oauth/v2/authorize/callback` - local user picker callback that creates the auth code
 - `POST /api/oauth.v2.access` - token exchange
+- `GET /.well-known/openid-configuration` / `GET /openid/connect/keys` - OpenID Connect discovery and RS256 JWKS
+- `GET /openid/connect/authorize` / `POST /openid/connect/authorize/callback` - Sign in with Slack authorization page (`openid`, `email`, `profile`)
+- `POST /api/openid.connect.token` / `POST /api/openid.connect.userInfo` - Sign in with Slack token exchange (`id_token` JWT) and user identity claims
 - `POST /api/apps.uninstall` - uninstall an app and revoke its workspace tokens
 
 `POST /api/apps.uninstall` accepts `client_id`, `client_secret`, and an installation's user token in the Authorization header or POST `token` field. It removes that app's installation in the token's workspace and revokes all associated OAuth bot and user tokens, including earlier grants. Revoked credentials return `token_revoked` on Web API calls even with permissive authentication. Other apps and workspaces keep their credentials. Granular bot tokens cannot uninstall an app and return `no_permission`; configured development tokens without an app binding may uninstall a local installation. No method scope is required.
