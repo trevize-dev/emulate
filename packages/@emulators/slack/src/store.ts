@@ -20,6 +20,10 @@ import type {
   SlackResponseUrl,
   SlackInteractionDelivery,
   SlackUsergroup,
+  SlackAgentSession,
+  SlackCodeChannelView,
+  SlackCanvas,
+  SlackList,
 } from "./entities.js";
 
 export interface SlackStore {
@@ -43,6 +47,10 @@ export interface SlackStore {
   responseUrls: Collection<SlackResponseUrl>;
   interactionDeliveries: Collection<SlackInteractionDelivery>;
   usergroups: Collection<SlackUsergroup>;
+  agentSessions: Collection<SlackAgentSession>;
+  codeChannelViews: Collection<SlackCodeChannelView>;
+  canvases: Collection<SlackCanvas>;
+  lists: Collection<SlackList>;
 }
 
 export function getSlackStore(store: Store): SlackStore {
@@ -79,5 +87,9 @@ export function getSlackStore(store: Store): SlackStore {
     interactionDeliveries: store.collection<SlackInteractionDelivery>("slack.interaction_deliveries", ["app_id"]),
     viewTriggers: store.collection<SlackViewTrigger>("slack.view_triggers", ["trigger_id", "user_id", "view_id"]),
     usergroups: store.collection<SlackUsergroup>("slack.usergroups", ["usergroup_id", "handle"]),
+    agentSessions: store.collection<SlackAgentSession>("slack.agent_sessions", ["session_key", "channel_id"]),
+    codeChannelViews: store.collection<SlackCodeChannelView>("slack.code_channel_views", ["view_id", "channel_id"]),
+    canvases: store.collection<SlackCanvas>("slack.canvases", ["canvas_id"]),
+    lists: store.collection<SlackList>("slack.lists", ["list_id"]),
   };
 }
